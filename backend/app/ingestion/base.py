@@ -1,0 +1,190 @@
+"""Abstract base classes and core contracts for AgriShield AI data ingestion."""
+
+from abc import ABC, abstractmethod
+from datetime import datetime, timezone
+import time
+from typing import Any, Dict, Generic, Optional, TypeVar
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.schemas.common import DataSourceMetadata, DataSourceType
+from app.schemas.location import LocationReference
+from app.ingestion.exceptions import ProviderAccessVerificationError
+
+T = TypeVar("T")  # Target normalized Pydantic model or collection
+P = TypeVar("P", bound="IngestionParameters")  # Query parameters type
+
+
+class IngestionParameters(BaseModel):
+    """Standardized query parameters for ingestion requests."""
+
+    location: LocationReference = Field(
+        ...,
+        description="Geographical target location for the ingestion query",
+    )
+    start_time: Optional[datetime] = Field(
+        default=None,
+        description="Start timestamp for temporal query window (UTC)",
+    )
+    end_time: Optional[datetime] = Field(
+        default=None,
+        description="End timestamp for temporal query window (UTC)",
+    )
+    extra_params: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Provider-specific auxiliary configuration or query filters",
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def validate_time_window(self) -> "IngestionParameters":
+        if self.start_time is not None and self.end_time is not None:
+            start_is_aware = (
+                self.start_time.tzinfo is not None
+                and self.start_time.tzinfo.utcoffset(self.start_time) is not None
+            )
+            end_is_aware = (
+                self.end_time.tzinfo is not None
+                and self.end_time.tzinfo.utcoffset(self.end_time) is not None
+            )
+
+            if start_is_aware != end_is_aware:
+                raise ValueError(
+                    "start_time and end_time must have consistent timezone awareness: "
+                    f"start_time is {'timezone-aware' if start_is_aware else 'timezone-naive'} but "
+                    f"end_time is {'timezone-aware' if end_is_aware else 'timezone-naive'}."
+                )
+
+            if self.end_time < self.start_time:
+                raise ValueError(
+                    f"end_time ({self.end_time}) cannot precede start_time ({self.start_time})"
+                )
+        return self
+
+
+class ProviderStatus(BaseModel):
+    """Operational status report from a provider connectivity or pre-flight check."""
+
+    provider_name: str = Field(..., description="Canonical provider identifier")
+    is_accessible: bool = Field(..., description="True if provider endpoint and credentials are authenticated")
+    checked_at: datetime = Field(..., description="Timestamp of the health/authorization probe")
+    response_time_ms: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Round-trip latency in milliseconds",
+    )
+    status_message: Optional[str] = Field(
+        default=None,
+        description="Descriptive diagnostic details or upstream error message",
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class IngestionResult(BaseModel, Generic[T]):
+    """Standardized envelope wrapping normalized domain data and technical provenance."""
+
+    data: T = Field(..., description="Validated Pydantic domain schema or collection")
+    metadata: DataSourceMetadata = Field(..., description="Auditable data source provenance metadata")
+    duration_ms: float = Field(..., ge=0.0, description="Pipeline execution duration in milliseconds")
+    fetched_at: datetime = Field(..., description="Timestamp when raw data was retrieved")
+    raw_record_count: int = Field(default=1, ge=0, description="Number of raw input records processed")
+
+    model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+
+
+class BaseIngestionProvider(ABC, Generic[T, P]):
+    """Abstract generic contract for all external agricultural data providers.
+    
+    Enforces clean separation between raw data retrieval (network/API communication)
+    and schema normalization (parsing, cleaning, and Pydantic validation).
+    """
+
+    @property
+    @abstractmethod
+    def provider_name(self) -> str:
+        """Canonical display name or provider code (e.g., 'IMD', 'Sentinel-2')."""
+        pass
+
+    @property
+    @abstractmethod
+    def source_type(self) -> DataSourceType:
+        """Provenance classification (OBSERVED, FORECAST, ESTIMATED, DERIVED)."""
+        pass
+
+    @property
+    def default_spatial_resolution_m(self) -> Optional[float]:
+        """Default spatial resolution in meters if applicable (for satellite/gridded data)."""
+        return None
+
+    def build_metadata(
+        self,
+        source_record_id: Optional[str] = None,
+        confidence_score: Optional[float] = None,
+        spatial_resolution_m: Optional[float] = None,
+    ) -> DataSourceMetadata:
+        """Generate standardized DataSourceMetadata preserving exact provenance."""
+        return DataSourceMetadata(
+            source_name=self.provider_name,
+            source_type=self.source_type,
+            retrieved_at=datetime.now(timezone.utc),
+            source_record_id=source_record_id,
+            spatial_resolution_m=spatial_resolution_m or self.default_spatial_resolution_m,
+            confidence_score=confidence_score,
+        )
+
+    @abstractmethod
+    async def verify_access(self) -> ProviderStatus:
+        """Pre-flight check to verify endpoint reachability, credentials, and API quota.
+        
+        Must never assume external telemetry or proprietary endpoints are open without checking.
+        """
+        pass
+
+    @abstractmethod
+    async def fetch_raw(self, params: P) -> Any:
+        """Fetch raw unparsed data from external source (HTTP response payload, JSON, GeoJSON, text).
+        
+        Must not perform schema validation or business logic.
+        """
+        pass
+
+    @abstractmethod
+    def normalize(self, raw_data: Any, params: P) -> T:
+        """Transform raw extracted payload into the target validated Pydantic model(s).
+        
+        Must be pure data mapping and schema validation without external side-effects.
+        """
+        pass
+
+    async def ingest(self, params: P, verify_first: bool = False) -> IngestionResult[T]:
+        """Orchestrate the complete ingestion cycle: fetch_raw -> normalize -> IngestionResult.
+        
+        If verify_first is True, checks verify_access() before requesting data.
+        """
+        if verify_first:
+            status = await self.verify_access()
+            if not status.is_accessible:
+                raise ProviderAccessVerificationError(
+                    message=f"Pre-flight verification failed for {self.provider_name}: {status.status_message}",
+                    provider_name=self.provider_name,
+                    details={"status": status.model_dump()},
+                )
+
+        start_time = time.perf_counter()
+        fetched_at = datetime.now(timezone.utc)
+
+        raw_data = await self.fetch_raw(params)
+        normalized_data = self.normalize(raw_data, params)
+
+        duration_ms = (time.perf_counter() - start_time) * 1000.0
+
+        metadata = self.build_metadata()
+
+        return IngestionResult(
+            data=normalized_data,
+            metadata=metadata,
+            duration_ms=duration_ms,
+            fetched_at=fetched_at,
+        )
+
