@@ -1,5 +1,6 @@
 from typing import List, Union
-from pydantic import field_validator
+from urllib.parse import urlparse
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,6 +21,48 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
+    # Weather provider configuration (Open-Meteo)
+    OPEN_METEO_FORECAST_URL: str = Field(
+        default="https://api.open-meteo.com/v1/forecast",
+        description="Base endpoint URL for the Open-Meteo Weather Forecast API",
+    )
+    OPEN_METEO_CONNECT_TIMEOUT_SECONDS: float = Field(
+        default=5.0,
+        gt=0.0,
+        le=60.0,
+        description="HTTP connection timeout in seconds for Open-Meteo API requests",
+    )
+    OPEN_METEO_READ_TIMEOUT_SECONDS: float = Field(
+        default=15.0,
+        gt=0.0,
+        le=120.0,
+        description="HTTP read timeout in seconds for Open-Meteo API requests",
+    )
+    OPEN_METEO_USER_AGENT: str = Field(
+        default="AgriShield-AI/0.1.0",
+        min_length=1,
+        description="HTTP User-Agent header sent with Open-Meteo API requests",
+    )
+
+    @field_validator("OPEN_METEO_FORECAST_URL")
+    @classmethod
+    def validate_open_meteo_url(cls, v: str) -> str:
+        cleaned = v.strip()
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(
+                "OPEN_METEO_FORECAST_URL must be a valid HTTP or HTTPS URL"
+            )
+        return cleaned
+
+    @field_validator("OPEN_METEO_USER_AGENT")
+    @classmethod
+    def validate_user_agent(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("OPEN_METEO_USER_AGENT must not be blank")
+        return cleaned
 
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
