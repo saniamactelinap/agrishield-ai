@@ -33,9 +33,15 @@ from app.schemas.risk import (
     RiskSeverityLevel,
 )
 from app.schemas.soil import (
+    ModelledSoilProfile,
     MoistureMeasurementType,
+    SoilDepthInterval,
+    SoilDepthProfileSummary,
     SoilMoistureReading,
     SoilProfile,
+    SoilPropertyDepthObservation,
+    SoilPropertyLayer,
+    SoilStatisticSet,
     SoilTextureClass,
 )
 from app.schemas.water import (
@@ -83,6 +89,12 @@ __all__ = [
     # Soil
     "SoilTextureClass",
     "MoistureMeasurementType",
+    "SoilDepthInterval",
+    "SoilStatisticSet",
+    "SoilPropertyDepthObservation",
+    "SoilPropertyLayer",
+    "SoilDepthProfileSummary",
+    "ModelledSoilProfile",
     "SoilProfile",
     "SoilMoistureReading",
     # Water
