@@ -45,6 +45,8 @@ from app.schemas.water import (
     WaterSourceType,
 )
 from app.schemas.weather import (
+    HistoricalWeatherPoint,
+    HistoricalWeatherSeries,
     WeatherForecastPoint,
     WeatherForecastSeries,
     WeatherObservation,
@@ -73,6 +75,8 @@ __all__ = [
     "GrowthStageSpecification",
     "ActiveCropCycle",
     # Weather
+    "HistoricalWeatherPoint",
+    "HistoricalWeatherSeries",
     "WeatherObservation",
     "WeatherForecastPoint",
     "WeatherForecastSeries",
