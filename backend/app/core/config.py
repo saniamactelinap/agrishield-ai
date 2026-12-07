@@ -49,23 +49,46 @@ class Settings(BaseSettings):
         description="HTTP User-Agent header sent with Open-Meteo API requests",
     )
 
-    @field_validator("OPEN_METEO_FORECAST_URL", "OPEN_METEO_ARCHIVE_URL")
+    # Soil provider configuration (ISRIC SoilGrids REST API v2.0)
+    SOILGRIDS_API_URL: str = Field(
+        default="https://rest.isric.org/soilgrids/v2.0",
+        description="Base endpoint URL for the ISRIC SoilGrids REST API v2.0",
+    )
+    SOILGRIDS_CONNECT_TIMEOUT_SECONDS: float = Field(
+        default=5.0,
+        gt=0.0,
+        le=60.0,
+        description="HTTP connection timeout in seconds for ISRIC SoilGrids API requests",
+    )
+    SOILGRIDS_READ_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        gt=0.0,
+        le=120.0,
+        description="HTTP read timeout in seconds for ISRIC SoilGrids API requests",
+    )
+    SOILGRIDS_USER_AGENT: str = Field(
+        default="AgriShield-AI/0.1.0",
+        min_length=1,
+        description="HTTP User-Agent header sent with ISRIC SoilGrids API requests",
+    )
+
+    @field_validator("OPEN_METEO_FORECAST_URL", "OPEN_METEO_ARCHIVE_URL", "SOILGRIDS_API_URL")
     @classmethod
-    def validate_open_meteo_url(cls, v: str) -> str:
-        cleaned = v.strip()
+    def validate_provider_url(cls, v: str) -> str:
+        cleaned = v.strip().rstrip("/")
         parsed = urlparse(cleaned)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError(
-                "Open-Meteo endpoint URL must be a valid HTTP or HTTPS URL"
+                "Provider endpoint URL must be a valid HTTP or HTTPS URL"
             )
         return cleaned
 
-    @field_validator("OPEN_METEO_USER_AGENT")
+    @field_validator("OPEN_METEO_USER_AGENT", "SOILGRIDS_USER_AGENT")
     @classmethod
     def validate_user_agent(cls, v: str) -> str:
         cleaned = v.strip()
         if not cleaned:
-            raise ValueError("OPEN_METEO_USER_AGENT must not be blank")
+            raise ValueError("Provider User-Agent must not be blank")
         return cleaned
 
     @field_validator("CORS_ORIGINS", mode="before")
