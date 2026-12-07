@@ -140,7 +140,7 @@ class Era5HistoricalWeatherProvider(
         "temperature_2m_max": "°C",
         "temperature_2m_min": "°C",
         "precipitation_sum": "mm",
-        "precipitation_hours": "hours",
+        "precipitation_hours": "h",
         "wind_speed_10m_max": "km/h",
     }
 
