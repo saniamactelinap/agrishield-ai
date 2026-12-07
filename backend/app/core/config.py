@@ -27,6 +27,10 @@ class Settings(BaseSettings):
         default="https://api.open-meteo.com/v1/forecast",
         description="Base endpoint URL for the Open-Meteo Weather Forecast API",
     )
+    OPEN_METEO_ARCHIVE_URL: str = Field(
+        default="https://archive-api.open-meteo.com/v1/archive",
+        description="Base endpoint URL for the Open-Meteo Historical Weather Archive API",
+    )
     OPEN_METEO_CONNECT_TIMEOUT_SECONDS: float = Field(
         default=5.0,
         gt=0.0,
@@ -45,14 +49,14 @@ class Settings(BaseSettings):
         description="HTTP User-Agent header sent with Open-Meteo API requests",
     )
 
-    @field_validator("OPEN_METEO_FORECAST_URL")
+    @field_validator("OPEN_METEO_FORECAST_URL", "OPEN_METEO_ARCHIVE_URL")
     @classmethod
     def validate_open_meteo_url(cls, v: str) -> str:
         cleaned = v.strip()
         parsed = urlparse(cleaned)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError(
-                "OPEN_METEO_FORECAST_URL must be a valid HTTP or HTTPS URL"
+                "Open-Meteo endpoint URL must be a valid HTTP or HTTPS URL"
             )
         return cleaned
 
