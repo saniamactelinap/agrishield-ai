@@ -11,6 +11,7 @@ class DataSourceType(str, Enum):
     FORECAST = "FORECAST"  # Numerical weather predictions, forward projections
     ESTIMATED = "ESTIMATED"  # Satellite remote-sensing retrievals, proxy estimations
     DERIVED = "DERIVED"  # Calculated agronomic balances, empirical indices (e.g. GDD)
+    REANALYSIS = "REANALYSIS"  # Gridded historical atmospheric reanalysis (e.g., ERA5)
 
 
 class DataSourceMetadata(BaseModel):
