@@ -12,6 +12,7 @@ class DataSourceType(str, Enum):
     ESTIMATED = "ESTIMATED"  # Satellite remote-sensing retrievals, proxy estimations
     DERIVED = "DERIVED"  # Calculated agronomic balances, empirical indices (e.g. GDD)
     REANALYSIS = "REANALYSIS"  # Gridded historical atmospheric reanalysis (e.g., ERA5)
+    MODELLED = "MODELLED"  # Gridded digital soil/environmental spatial models (e.g., SoilGrids)
 
 
 class DataSourceMetadata(BaseModel):
