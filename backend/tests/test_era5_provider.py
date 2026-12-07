@@ -131,7 +131,7 @@ def make_era5_daily_payload(
         daily["wind_speed_10m_max"] = (
             winds if winds is not None else [15.0 + i for i in range(n)]
         )
-        daily_units["precipitation_hours"] = "hours"
+        daily_units["precipitation_hours"] = "h"
         daily_units["wind_speed_10m_max"] = "km/h"
 
     return {
