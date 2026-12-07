@@ -1,1 +1,15 @@
 """API request and response schemas for AgriShield AI."""
+
+from app.api.schemas.soil import SoilProfileQuery
+from app.api.schemas.weather import (
+    HistoricalWeatherQuery,
+    WeatherForecastQuery,
+    WeatherForecastResponse,
+)
+
+__all__ = [
+    "HistoricalWeatherQuery",
+    "SoilProfileQuery",
+    "WeatherForecastQuery",
+    "WeatherForecastResponse",
+]
