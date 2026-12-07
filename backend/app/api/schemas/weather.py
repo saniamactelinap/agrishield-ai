@@ -1,17 +1,22 @@
 """API request and response schemas for the weather endpoints."""
 
-from datetime import datetime
+from datetime import date, datetime, timezone
 import math
-from typing import Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Any, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.ingestion.base import IngestionResult
-from app.ingestion.providers.weather import ForecastGranularity
+from app.ingestion.providers.weather import (
+    Era5Dataset,
+    Era5Granularity,
+    ForecastGranularity,
+)
+from app.ingestion.providers.weather.era5 import ERA5_MIN_START_DATE
 from app.schemas.weather import WeatherForecastSeries
 
 
-class WeatherForecastQuery(BaseModel):
-    """Validated query parameters for retrieving agricultural weather forecasts."""
+class _WeatherLocationQueryBase(BaseModel):
+    """Shared coordinate and optional administrative metadata fields for weather queries."""
 
     latitude: float = Field(
         ...,
@@ -24,16 +29,6 @@ class WeatherForecastQuery(BaseModel):
         ge=-180.0,
         le=180.0,
         description="Target longitude in decimal degrees (WGS 84, -180.0 to 180.0)",
-    )
-    granularity: ForecastGranularity = Field(
-        default=ForecastGranularity.DAILY,
-        description="Forecast temporal granularity: 'daily' or 'hourly'",
-    )
-    forecast_days: int = Field(
-        default=7,
-        ge=1,
-        le=16,
-        description="Forecast horizon in days (1 to 16)",
     )
 
     # Optional administrative location metadata supported by LocationReference
@@ -91,6 +86,72 @@ class WeatherForecastQuery(BaseModel):
         if not math.isfinite(value):
             raise ValueError("Coordinate value must be finite.")
         return value
+
+
+class WeatherForecastQuery(_WeatherLocationQueryBase):
+    """Validated query parameters for retrieving agricultural weather forecasts."""
+
+    granularity: ForecastGranularity = Field(
+        default=ForecastGranularity.DAILY,
+        description="Forecast temporal granularity: 'daily' or 'hourly'",
+    )
+    forecast_days: int = Field(
+        default=7,
+        ge=1,
+        le=16,
+        description="Forecast horizon in days (1 to 16)",
+    )
+
+
+class HistoricalWeatherQuery(_WeatherLocationQueryBase):
+    """Validated query parameters for retrieving historical ERA5 weather reanalysis."""
+
+    start_date: date = Field(
+        ...,
+        description="Inclusive historical start date in YYYY-MM-DD format (from 1940-01-01 onward)",
+    )
+    end_date: date = Field(
+        ...,
+        description="Inclusive historical end date in YYYY-MM-DD format (not in the future)",
+    )
+    granularity: Era5Granularity = Field(
+        default=Era5Granularity.DAILY,
+        description="Historical temporal granularity: 'daily' or 'hourly'",
+    )
+    dataset: Era5Dataset = Field(
+        default=Era5Dataset.ERA5,
+        description="Historical reanalysis dataset identifier (initially 'era5')",
+    )
+
+    @field_validator("start_date", "end_date", mode="before")
+    @classmethod
+    def enforce_date_only_input(cls, value: Any) -> Any:
+        if isinstance(value, datetime):
+            raise ValueError(
+                "Expected a calendar date (YYYY-MM-DD), not a datetime object."
+            )
+        if isinstance(value, (int, float, bool)):
+            raise ValueError(
+                "Expected an ISO-8601 date string (YYYY-MM-DD) or date object."
+            )
+        return value
+
+    @model_validator(mode="after")
+    def validate_historical_date_window(self) -> "HistoricalWeatherQuery":
+        if self.start_date < ERA5_MIN_START_DATE:
+            raise ValueError(
+                f"start_date ({self.start_date}) precedes ERA5 availability ({ERA5_MIN_START_DATE})."
+            )
+        if self.end_date < self.start_date:
+            raise ValueError(
+                f"end_date ({self.end_date}) cannot precede start_date ({self.start_date})."
+            )
+        today_utc = datetime.now(timezone.utc).date()
+        if self.end_date > today_utc:
+            raise ValueError(
+                f"end_date ({self.end_date}) cannot be in the future for historical reanalysis."
+            )
+        return self
 
 
 class WeatherForecastResponse(WeatherForecastSeries):
