@@ -1,5 +1,5 @@
-from datetime import datetime
-from typing import List, Optional
+from datetime import date, datetime
+from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.common import DataSourceMetadata
 from app.schemas.location import LocationReference
@@ -152,3 +152,105 @@ class WeatherForecastSeries(BaseModel):
     source: DataSourceMetadata = Field(..., description="Forecast issuing authority / model")
 
     model_config = ConfigDict(extra="forbid")
+
+
+class HistoricalWeatherPoint(BaseModel):
+    """Single historical weather timestep from reanalysis or archival weather products.
+
+    Distinct from `WeatherObservation` (in-situ physical sensors) and
+    `WeatherForecastPoint` (future predictions). Standard units:
+    temperature (°C), rainfall (mm), precipitation duration (hours),
+    relative humidity (%), and wind speed (km/h).
+    """
+
+    timestamp: datetime = Field(
+        ...,
+        description="Timezone-aware UTC timestamp of the historical hour or calendar day start",
+    )
+    location: LocationReference = Field(..., description="Target geographical location")
+    temperature_c: Optional[float] = Field(
+        default=None,
+        description="Air temperature at 2m in °C (populated for hourly records or daily mean)",
+    )
+    temp_min_c: Optional[float] = Field(
+        default=None,
+        description="Minimum daily air temperature at 2m in °C",
+    )
+    temp_max_c: Optional[float] = Field(
+        default=None,
+        description="Maximum daily air temperature at 2m in °C",
+    )
+    relative_humidity_pct: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Relative humidity at 2m in percentage (0 - 100%)",
+    )
+    rainfall_mm: float = Field(
+        ...,
+        ge=0.0,
+        description="Total precipitation (rain + showers + snowmelt) in millimeters (mm)",
+    )
+    precipitation_hours: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=24.0,
+        description="Number of hours with measurable precipitation within the day (hours)",
+    )
+    wind_speed_kmh: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Wind speed (or daily maximum wind speed) at 10m in km/h",
+    )
+    source: DataSourceMetadata = Field(
+        ...,
+        description="Provenance metadata identifying the reanalysis dataset and retrieval timestamp",
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def validate_temperatures(self) -> "HistoricalWeatherPoint":
+        if self.temp_min_c is not None and self.temp_max_c is not None:
+            if self.temp_min_c > self.temp_max_c:
+                raise ValueError(
+                    f"temp_min_c ({self.temp_min_c}°C) cannot exceed temp_max_c ({self.temp_max_c}°C)"
+                )
+        if self.temperature_c is None and (
+            self.temp_min_c is None or self.temp_max_c is None
+        ):
+            raise ValueError(
+                "HistoricalWeatherPoint requires temperature_c or both temp_min_c and temp_max_c."
+            )
+        return self
+
+
+class HistoricalWeatherSeries(BaseModel):
+    """Ordered collection of historical weather reanalysis points over a date window."""
+
+    series_id: str = Field(..., description="Unique identifier for the historical weather bundle")
+    dataset: str = Field(..., description="Reanalysis dataset identifier (e.g., 'ERA5')")
+    granularity: Literal["hourly", "daily"] = Field(
+        ...,
+        description="Temporal granularity of the series ('hourly' or 'daily')",
+    )
+    start_date: date = Field(..., description="Inclusive start date of the historical series")
+    end_date: date = Field(..., description="Inclusive end date of the historical series")
+    location: LocationReference = Field(..., description="Target geographic jurisdiction")
+    points: List[HistoricalWeatherPoint] = Field(
+        ...,
+        min_length=1,
+        description="Sequential list of historical weather points",
+    )
+    source: DataSourceMetadata = Field(..., description="Reanalysis provider and dataset provenance")
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def validate_date_window(self) -> "HistoricalWeatherSeries":
+        if self.end_date < self.start_date:
+            raise ValueError(
+                f"end_date ({self.end_date}) cannot precede start_date ({self.start_date})"
+            )
+        return self
+
