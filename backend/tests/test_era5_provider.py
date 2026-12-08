@@ -348,10 +348,7 @@ def test_successful_daily_era5_retrieval_and_utc_offset(sample_location, test_se
         q = request.url.params
         assert q["models"] == "era5"
         assert q["timezone"] == "UTC"
-        assert (
-            q["daily"]
-            == "temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_hours,wind_speed_10m_max"
-        )
+        assert q["daily"] == ",".join(Era5HistoricalWeatherProvider.DAILY_VARIABLES)
         assert "hourly" not in q
         return httpx.Response(200, json=payload)
 
