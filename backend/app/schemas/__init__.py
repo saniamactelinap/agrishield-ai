@@ -50,6 +50,14 @@ from app.schemas.water import (
     WaterDemandSupplyBalance,
     WaterSourceType,
 )
+from app.schemas.water_balance import (
+    DailyEt0Result,
+    DailyRainfallBalance,
+    Et0InputCompleteness,
+    PeriodWaterBalance,
+    WaterBalanceCalculationStatus,
+    WaterBalanceDataSource,
+)
 from app.schemas.weather import (
     HistoricalWeatherPoint,
     HistoricalWeatherSeries,
@@ -102,6 +110,13 @@ __all__ = [
     "ReservoirStatus",
     "GroundwaterLevelReading",
     "WaterDemandSupplyBalance",
+    # Water Balance & ET0
+    "WaterBalanceCalculationStatus",
+    "WaterBalanceDataSource",
+    "Et0InputCompleteness",
+    "DailyEt0Result",
+    "DailyRainfallBalance",
+    "PeriodWaterBalance",
     # Risk
     "RiskCategory",
     "RiskSeverityLevel",
