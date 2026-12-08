@@ -22,7 +22,8 @@ from app.ingestion.exceptions import (
     ProviderRateLimitError,
     SchemaNormalizationError,
 )
-from app.schemas.common import DataSourceMetadata, DataSourceType
+from app.schemas.common import DataSourceMetadata, DataSourceType, GeoCoordinate
+from app.schemas.location import LocationReference
 from app.schemas.weather import WeatherForecastPoint, WeatherForecastSeries
 
 
@@ -71,7 +72,11 @@ class OpenMeteoForecastProvider(
         "precipitation_sum",
         "precipitation_probability_max",
         "relative_humidity_2m_mean",
+        "relative_humidity_2m_min",
+        "relative_humidity_2m_max",
         "wind_speed_10m_max",
+        "wind_speed_10m_mean",
+        "shortwave_radiation_sum",
     )
 
     EXPECTED_HOURLY_UNITS: Dict[str, str] = {
@@ -89,7 +94,11 @@ class OpenMeteoForecastProvider(
         "precipitation_sum": "mm",
         "precipitation_probability_max": "%",
         "relative_humidity_2m_mean": "%",
+        "relative_humidity_2m_min": "%",
+        "relative_humidity_2m_max": "%",
         "wind_speed_10m_max": "km/h",
+        "wind_speed_10m_mean": "km/h",
+        "shortwave_radiation_sum": "MJ/m²",
     }
 
     def __init__(
@@ -383,10 +392,16 @@ class OpenMeteoForecastProvider(
             confidence_score=None,
         )
 
+        resolved_location = self._resolve_location_with_elevation(params.location, raw_data)
+
         if granularity == ForecastGranularity.HOURLY:
-            points = self._normalize_hourly(raw_data, params, source_tz, reference_time, metadata)
+            points = self._normalize_hourly(
+                raw_data, resolved_location, source_tz, reference_time, metadata
+            )
         else:
-            points = self._normalize_daily(raw_data, params, source_tz, reference_time, metadata)
+            points = self._normalize_daily(
+                raw_data, resolved_location, source_tz, reference_time, metadata
+            )
 
         if not points:
             raise SchemaNormalizationError(
@@ -404,7 +419,7 @@ class OpenMeteoForecastProvider(
             return WeatherForecastSeries(
                 series_id=series_id,
                 generated_at=reference_time,
-                location=params.location,
+                location=resolved_location,
                 points=points,
                 source=metadata,
             )
@@ -415,6 +430,31 @@ class OpenMeteoForecastProvider(
                 raw_payload=raw_data,
                 validation_errors=exc.errors(),
             ) from exc
+
+    @staticmethod
+    def _resolve_location_with_elevation(
+        location: LocationReference,
+        raw_data: Dict[str, Any],
+    ) -> LocationReference:
+        coords = location.coordinates
+        if coords is None or coords.elevation_m is not None:
+            return location
+        raw_elevation = raw_data.get("elevation")
+        if (
+            raw_elevation is None
+            or isinstance(raw_elevation, bool)
+            or not isinstance(raw_elevation, (int, float))
+        ):
+            return location
+        elevation_m = float(raw_elevation)
+        if not math.isfinite(elevation_m):
+            return location
+        updated_coords = GeoCoordinate(
+            latitude=coords.latitude,
+            longitude=coords.longitude,
+            elevation_m=elevation_m,
+        )
+        return location.model_copy(update={"coordinates": updated_coords})
 
     def _extract_source_timezone(self, raw_data: Dict[str, Any]) -> timezone:
         offset_seconds = raw_data.get("utc_offset_seconds")
@@ -614,7 +654,7 @@ class OpenMeteoForecastProvider(
     def _normalize_hourly(
         self,
         raw_data: Dict[str, Any],
-        params: OpenMeteoForecastParameters,
+        location: LocationReference,
         source_tz: timezone,
         reference_time: datetime,
         metadata: DataSourceMetadata,
@@ -658,7 +698,7 @@ class OpenMeteoForecastProvider(
                     forecast_generated_at=reference_time,
                     forecast_target_time=target_time_utc,
                     lead_time_hours=lead_time_hours,
-                    location=params.location,
+                    location=location,
                     # Hourly forecasts provide a single 2m air temperature; map identically
                     # without fabricating diurnal spread.
                     temp_min_c=temp_c,
@@ -684,7 +724,7 @@ class OpenMeteoForecastProvider(
     def _normalize_daily(
         self,
         raw_data: Dict[str, Any],
-        params: OpenMeteoForecastParameters,
+        location: LocationReference,
         source_tz: timezone,
         reference_time: datetime,
         metadata: DataSourceMetadata,
@@ -698,7 +738,11 @@ class OpenMeteoForecastProvider(
             optional_keys=(
                 "precipitation_probability_max",
                 "relative_humidity_2m_mean",
+                "relative_humidity_2m_min",
+                "relative_humidity_2m_max",
                 "wind_speed_10m_max",
+                "wind_speed_10m_mean",
+                "shortwave_radiation_sum",
             ),
         )
 
@@ -709,7 +753,11 @@ class OpenMeteoForecastProvider(
         precips = arrays["precipitation_sum"]
         precip_probs = arrays.get("precipitation_probability_max")
         humidities = arrays.get("relative_humidity_2m_mean")
+        humidity_mins = arrays.get("relative_humidity_2m_min")
+        humidity_maxs = arrays.get("relative_humidity_2m_max")
         winds = arrays.get("wind_speed_10m_max")
+        wind_means = arrays.get("wind_speed_10m_mean")
+        radiations = arrays.get("shortwave_radiation_sum")
 
         for i in range(length):
             target_time_utc = self._parse_daily_timestamp(times[i], source_tz, i, raw_data)
@@ -731,7 +779,19 @@ class OpenMeteoForecastProvider(
             humidity = self._parse_optional_float(
                 humidities, "daily.relative_humidity_2m_mean", i, raw_data
             )
+            humidity_min = self._parse_optional_float(
+                humidity_mins, "daily.relative_humidity_2m_min", i, raw_data
+            )
+            humidity_max = self._parse_optional_float(
+                humidity_maxs, "daily.relative_humidity_2m_max", i, raw_data
+            )
             wind_kmh = self._parse_optional_float(winds, "daily.wind_speed_10m_max", i, raw_data)
+            wind_mean_kmh = self._parse_optional_float(
+                wind_means, "daily.wind_speed_10m_mean", i, raw_data
+            )
+            radiation_mj_m2 = self._parse_optional_float(
+                radiations, "daily.shortwave_radiation_sum", i, raw_data
+            )
 
             lead_time_hours = int((target_time_utc - reference_time).total_seconds() // 3600)
 
@@ -740,13 +800,17 @@ class OpenMeteoForecastProvider(
                     forecast_generated_at=reference_time,
                     forecast_target_time=target_time_utc,
                     lead_time_hours=lead_time_hours,
-                    location=params.location,
+                    location=location,
                     temp_min_c=t_min,
                     temp_max_c=t_max,
                     expected_rainfall_mm=precip_mm,
                     rainfall_probability_pct=precip_prob,
                     relative_humidity_pct=humidity,
+                    relative_humidity_min_pct=humidity_min,
+                    relative_humidity_max_pct=humidity_max,
                     wind_speed_kmh=wind_kmh,
+                    wind_speed_mean_kmh=wind_mean_kmh,
+                    solar_radiation_mj_m2=radiation_mj_m2,
                     source=metadata,
                 )
             except ValidationError as exc:
