@@ -111,12 +111,34 @@ class WeatherForecastPoint(BaseModel):
         default=None,
         ge=0.0,
         le=100.0,
-        description="Projected relative humidity in %",
+        description="Projected mean relative humidity in %",
+    )
+    relative_humidity_min_pct: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Projected daily minimum relative humidity at 2m in %",
+    )
+    relative_humidity_max_pct: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Projected daily maximum relative humidity at 2m in %",
     )
     wind_speed_kmh: Optional[float] = Field(
         default=None,
         ge=0.0,
-        description="Projected wind speed in km/h",
+        description="Projected wind speed (or daily maximum wind speed) at 10m in km/h",
+    )
+    wind_speed_mean_kmh: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Projected daily mean wind speed at 10m in km/h",
+    )
+    solar_radiation_mj_m2: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Projected daily incoming shortwave solar radiation sum in MJ/m²/day",
     )
     source: DataSourceMetadata = Field(
         ...,
@@ -134,6 +156,14 @@ class WeatherForecastPoint(BaseModel):
         if self.temp_min_c > self.temp_max_c:
             raise ValueError(
                 f"temp_min_c ({self.temp_min_c}°C) cannot exceed temp_max_c ({self.temp_max_c}°C)"
+            )
+        if (
+            self.relative_humidity_min_pct is not None
+            and self.relative_humidity_max_pct is not None
+            and self.relative_humidity_min_pct > self.relative_humidity_max_pct
+        ):
+            raise ValueError(
+                f"relative_humidity_min_pct ({self.relative_humidity_min_pct}%) cannot exceed relative_humidity_max_pct ({self.relative_humidity_max_pct}%)"
             )
         return self
 
@@ -184,7 +214,19 @@ class HistoricalWeatherPoint(BaseModel):
         default=None,
         ge=0.0,
         le=100.0,
-        description="Relative humidity at 2m in percentage (0 - 100%)",
+        description="Mean relative humidity at 2m in percentage (0 - 100%)",
+    )
+    relative_humidity_min_pct: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Minimum daily relative humidity at 2m in percentage (0 - 100%)",
+    )
+    relative_humidity_max_pct: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=100.0,
+        description="Maximum daily relative humidity at 2m in percentage (0 - 100%)",
     )
     rainfall_mm: float = Field(
         ...,
@@ -201,6 +243,16 @@ class HistoricalWeatherPoint(BaseModel):
         default=None,
         ge=0.0,
         description="Wind speed (or daily maximum wind speed) at 10m in km/h",
+    )
+    wind_speed_mean_kmh: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Daily mean wind speed at 10m in km/h",
+    )
+    solar_radiation_mj_m2: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Daily incoming shortwave solar radiation sum in MJ/m²/day",
     )
     source: DataSourceMetadata = Field(
         ...,
@@ -221,6 +273,14 @@ class HistoricalWeatherPoint(BaseModel):
         ):
             raise ValueError(
                 "HistoricalWeatherPoint requires temperature_c or both temp_min_c and temp_max_c."
+            )
+        if (
+            self.relative_humidity_min_pct is not None
+            and self.relative_humidity_max_pct is not None
+            and self.relative_humidity_min_pct > self.relative_humidity_max_pct
+        ):
+            raise ValueError(
+                f"relative_humidity_min_pct ({self.relative_humidity_min_pct}%) cannot exceed relative_humidity_max_pct ({self.relative_humidity_max_pct}%)"
             )
         return self
 
