@@ -22,7 +22,9 @@ from app.ingestion.exceptions import (
     ProviderRateLimitError,
     SchemaNormalizationError,
 )
+from app.ingestion.providers.weather.open_meteo import OpenMeteoForecastProvider
 from app.schemas.common import DataSourceMetadata, DataSourceType
+from app.schemas.location import LocationReference
 from app.schemas.weather import HistoricalWeatherPoint, HistoricalWeatherSeries
 
 
@@ -126,6 +128,11 @@ class Era5HistoricalWeatherProvider(
         "precipitation_sum",
         "precipitation_hours",
         "wind_speed_10m_max",
+        "wind_speed_10m_mean",
+        "relative_humidity_2m_mean",
+        "relative_humidity_2m_min",
+        "relative_humidity_2m_max",
+        "shortwave_radiation_sum",
     )
 
     EXPECTED_HOURLY_UNITS: Dict[str, str] = {
@@ -142,6 +149,11 @@ class Era5HistoricalWeatherProvider(
         "precipitation_sum": "mm",
         "precipitation_hours": "h",
         "wind_speed_10m_max": "km/h",
+        "wind_speed_10m_mean": "km/h",
+        "relative_humidity_2m_mean": "%",
+        "relative_humidity_2m_min": "%",
+        "relative_humidity_2m_max": "%",
+        "shortwave_radiation_sum": "MJ/m²",
     }
 
     def __init__(
@@ -402,10 +414,14 @@ class Era5HistoricalWeatherProvider(
             confidence_score=None,
         )
 
+        resolved_location = OpenMeteoForecastProvider._resolve_location_with_elevation(
+            params.location, raw_data
+        )
+
         if params.granularity == Era5Granularity.HOURLY:
-            points = self._normalize_hourly(raw_data, params, source_tz, metadata)
+            points = self._normalize_hourly(raw_data, resolved_location, source_tz, metadata)
         else:
-            points = self._normalize_daily(raw_data, params, source_tz, metadata)
+            points = self._normalize_daily(raw_data, resolved_location, source_tz, metadata)
 
         if not points:
             raise SchemaNormalizationError(
@@ -426,7 +442,7 @@ class Era5HistoricalWeatherProvider(
                 granularity=params.granularity.value,
                 start_date=params.start_date,
                 end_date=params.end_date,
-                location=params.location,
+                location=resolved_location,
                 points=points,
                 source=metadata,
             )
@@ -636,7 +652,7 @@ class Era5HistoricalWeatherProvider(
     def _normalize_hourly(
         self,
         raw_data: Dict[str, Any],
-        params: Era5Parameters,
+        location: LocationReference,
         source_tz: timezone,
         metadata: DataSourceMetadata,
     ) -> List[HistoricalWeatherPoint]:
@@ -668,7 +684,7 @@ class Era5HistoricalWeatherProvider(
             try:
                 point = HistoricalWeatherPoint(
                     timestamp=timestamp_utc,
-                    location=params.location,
+                    location=location,
                     temperature_c=temp_c,
                     relative_humidity_pct=humidity,
                     rainfall_mm=precip_mm,
@@ -690,7 +706,7 @@ class Era5HistoricalWeatherProvider(
     def _normalize_daily(
         self,
         raw_data: Dict[str, Any],
-        params: Era5Parameters,
+        location: LocationReference,
         source_tz: timezone,
         metadata: DataSourceMetadata,
     ) -> List[HistoricalWeatherPoint]:
@@ -700,7 +716,15 @@ class Era5HistoricalWeatherProvider(
             units_key="daily_units",
             expected_units=self.EXPECTED_DAILY_UNITS,
             required_keys=("time", "temperature_2m_max", "temperature_2m_min", "precipitation_sum"),
-            optional_keys=("precipitation_hours", "wind_speed_10m_max"),
+            optional_keys=(
+                "precipitation_hours",
+                "wind_speed_10m_max",
+                "wind_speed_10m_mean",
+                "relative_humidity_2m_mean",
+                "relative_humidity_2m_min",
+                "relative_humidity_2m_max",
+                "shortwave_radiation_sum",
+            ),
         )
 
         points: List[HistoricalWeatherPoint] = []
@@ -710,6 +734,11 @@ class Era5HistoricalWeatherProvider(
         precips = arrays["precipitation_sum"]
         precip_hours = arrays.get("precipitation_hours")
         winds = arrays.get("wind_speed_10m_max")
+        wind_means = arrays.get("wind_speed_10m_mean")
+        humidities = arrays.get("relative_humidity_2m_mean")
+        humidity_mins = arrays.get("relative_humidity_2m_min")
+        humidity_maxs = arrays.get("relative_humidity_2m_max")
+        radiations = arrays.get("shortwave_radiation_sum")
 
         for i in range(length):
             timestamp_utc = self._parse_daily_timestamp(times[i], source_tz, i, raw_data)
@@ -726,16 +755,36 @@ class Era5HistoricalWeatherProvider(
                 precip_hours, "daily.precipitation_hours", i, raw_data
             )
             wind_kmh = self._parse_optional_float(winds, "daily.wind_speed_10m_max", i, raw_data)
+            wind_mean_kmh = self._parse_optional_float(
+                wind_means, "daily.wind_speed_10m_mean", i, raw_data
+            )
+            humidity = self._parse_optional_float(
+                humidities, "daily.relative_humidity_2m_mean", i, raw_data
+            )
+            humidity_min = self._parse_optional_float(
+                humidity_mins, "daily.relative_humidity_2m_min", i, raw_data
+            )
+            humidity_max = self._parse_optional_float(
+                humidity_maxs, "daily.relative_humidity_2m_max", i, raw_data
+            )
+            radiation_mj_m2 = self._parse_optional_float(
+                radiations, "daily.shortwave_radiation_sum", i, raw_data
+            )
 
             try:
                 point = HistoricalWeatherPoint(
                     timestamp=timestamp_utc,
-                    location=params.location,
+                    location=location,
                     temp_min_c=t_min,
                     temp_max_c=t_max,
+                    relative_humidity_pct=humidity,
+                    relative_humidity_min_pct=humidity_min,
+                    relative_humidity_max_pct=humidity_max,
                     rainfall_mm=precip_mm,
                     precipitation_hours=p_hours,
                     wind_speed_kmh=wind_kmh,
+                    wind_speed_mean_kmh=wind_mean_kmh,
+                    solar_radiation_mj_m2=radiation_mj_m2,
                     source=metadata,
                 )
             except ValidationError as exc:
