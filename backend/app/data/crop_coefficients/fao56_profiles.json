@@ -1,0 +1,187 @@
+{
+  "dataset_version": "fao56-v1.0.0",
+  "reference_source": "FAO Irrigation and Drainage Paper No. 56 (Allen, Pereira, Raes & Smith, 1998), Chapter 6, Tables 11 and 12",
+  "published_at": "1998-01-01T00:00:00Z",
+  "profiles": [
+    {
+      "crop_id": "rice",
+      "crop_name": "Rice (Paddy)",
+      "crop_variety": null,
+      "reference_surface": "FAO-56 grass reference (clipped grass, height 0.12 m)",
+      "kc_ini": 1.05,
+      "kc_mid": 1.2,
+      "kc_end": 0.9,
+      "initial_stage_days": 30,
+      "development_stage_days": 30,
+      "mid_season_stage_days": 60,
+      "late_season_stage_days": 30,
+      "max_plant_height_m": 1.0,
+      "dataset_version": "fao56-v1.0.0",
+      "reference_source": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Tables 11 & 12",
+      "source_publication_id": "FAO-IDP-56-T11-T12-RICE",
+      "climatic_applicability": "Standard sub-humid climate baseline (RH_min approx. 45%, u2 approx. 2 m/s); climatic adjustment not applied",
+      "geographic_applicability": "Generalized FAO-56 tropical/subtropical wetland paddy baseline (not calibrated to specific local Tamil Nadu or Indian cultivars)",
+      "assumptions": [
+        "Flooded/wetland paddy conditions with standing water during initial stage (Kc_ini = 1.05)",
+        "Non-stressed, well-managed crop under standard sub-humid reference conditions",
+        "Late-season coefficient (Kc_end = 0.90) assumes standard pre-harvest moist/drained transition rather than prolonged dry-down (0.60)"
+      ],
+      "limitations": [
+        "Generic FAO-56 duration (150 days); short-duration or long-duration Indian rice varieties differ",
+        "Does not capture aerobic or intermittent-irrigation rice without modified Kc_ini",
+        "Unadjusted for extreme arid wind or high-humidity microclimates"
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Tables 11 & 12)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-10T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T11-T12-RICE",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    },
+    {
+      "crop_id": "maize",
+      "crop_name": "Maize (Grain)",
+      "crop_variety": null,
+      "reference_surface": "FAO-56 grass reference (clipped grass, height 0.12 m)",
+      "kc_ini": 0.3,
+      "kc_mid": 1.2,
+      "kc_end": 0.35,
+      "initial_stage_days": 20,
+      "development_stage_days": 35,
+      "mid_season_stage_days": 40,
+      "late_season_stage_days": 30,
+      "max_plant_height_m": 2.0,
+      "dataset_version": "fao56-v1.0.0",
+      "reference_source": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Tables 11 & 12",
+      "source_publication_id": "FAO-IDP-56-T11-T12-MAIZE",
+      "climatic_applicability": "Standard sub-humid climate baseline (RH_min approx. 45%, u2 approx. 2 m/s); climatic adjustment not applied",
+      "geographic_applicability": "Generalized FAO-56 tropical/India/arid baseline (125-day grain cycle; not field-calibrated for specific hybrids)",
+      "assumptions": [
+        "Field maize grown for dry grain harvest (Kc_end = 0.35 rather than 0.60 moist harvest)",
+        "Non-stressed, well-managed crop canopy reaching approx. 2.0 m maximum height"
+      ],
+      "limitations": [
+        "Sweet corn or silage maize harvested green have higher Kc_end values and are excluded",
+        "Early-stage Kc_ini depends strongly on soil wetting interval and rain frequency"
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Tables 11 & 12)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-10T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T11-T12-MAIZE",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    },
+    {
+      "crop_id": "wheat",
+      "crop_name": "Wheat (Spring / Non-Frozen Grain)",
+      "crop_variety": null,
+      "reference_surface": "FAO-56 grass reference (clipped grass, height 0.12 m)",
+      "kc_ini": 0.3,
+      "kc_mid": 1.15,
+      "kc_end": 0.25,
+      "initial_stage_days": 15,
+      "development_stage_days": 25,
+      "mid_season_stage_days": 50,
+      "late_season_stage_days": 30,
+      "max_plant_height_m": 1.0,
+      "dataset_version": "fao56-v1.0.0",
+      "reference_source": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Tables 11 & 12",
+      "source_publication_id": "FAO-IDP-56-T11-T12-WHEAT",
+      "climatic_applicability": "Standard sub-humid climate baseline (RH_min approx. 45%, u2 approx. 2 m/s); non-frozen growing season",
+      "geographic_applicability": "Generalized FAO-56 Spring Wheat / subtropical Rabi grain baseline (120-day non-frozen cycle; excludes dormant winter wheat)",
+      "assumptions": [
+        "Spring wheat or frost-free subtropical wheat grown for dry grain (Kc_end = 0.25)",
+        "Continuous vegetative progression without winter dormancy interruption"
+      ],
+      "limitations": [
+        "Does not represent frozen winter wheat calendars with dormancy periods",
+        "Longer-duration irrigated Indo-Gangetic wheat cultivars may exceed 120 days"
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Tables 11 & 12)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-10T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T11-T12-WHEAT",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    },
+    {
+      "crop_id": "groundnut",
+      "crop_name": "Groundnut (Peanut)",
+      "crop_variety": null,
+      "reference_surface": "FAO-56 grass reference (clipped grass, height 0.12 m)",
+      "kc_ini": 0.4,
+      "kc_mid": 1.15,
+      "kc_end": 0.6,
+      "initial_stage_days": 25,
+      "development_stage_days": 35,
+      "mid_season_stage_days": 45,
+      "late_season_stage_days": 25,
+      "max_plant_height_m": 0.4,
+      "dataset_version": "fao56-v1.0.0",
+      "reference_source": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Tables 11 & 12",
+      "source_publication_id": "FAO-IDP-56-T11-T12-GROUNDNUT",
+      "climatic_applicability": "Standard sub-humid climate baseline (RH_min approx. 45%, u2 approx. 2 m/s); climatic adjustment not applied",
+      "geographic_applicability": "Generalized FAO-56 tropical/subtropical groundnut baseline (130-day cycle; not variety-specific)",
+      "assumptions": [
+        "Non-stressed, well-managed groundnut crop under sub-humid baseline",
+        "Typical Table 11 semi-arid/subtropical 130-day cycle (25/35/45/25 days)"
+      ],
+      "limitations": [
+        "Short-duration bunch cultivars (95-110 days) and spreading cultivars (140+ days) differ from 130-day baseline",
+        "Initial-stage evaporation depends on sowing soil moisture and wetting frequency"
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Tables 11 & 12)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-10T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T11-T12-GROUNDNUT",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    },
+    {
+      "crop_id": "cotton",
+      "crop_name": "Cotton",
+      "crop_variety": null,
+      "reference_surface": "FAO-56 grass reference (clipped grass, height 0.12 m)",
+      "kc_ini": 0.35,
+      "kc_mid": 1.15,
+      "kc_end": 0.7,
+      "initial_stage_days": 30,
+      "development_stage_days": 50,
+      "mid_season_stage_days": 55,
+      "late_season_stage_days": 45,
+      "max_plant_height_m": 1.2,
+      "dataset_version": "fao56-v1.0.0",
+      "reference_source": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Tables 11 & 12",
+      "source_publication_id": "FAO-IDP-56-T11-T12-COTTON",
+      "climatic_applicability": "Standard sub-humid climate baseline (RH_min approx. 45%, u2 approx. 2 m/s); climatic adjustment not applied",
+      "geographic_applicability": "Generalized FAO-56 cotton baseline (180-day cycle; not specific to Indian Bt-cotton hybrids)",
+      "assumptions": [
+        "Non-stressed irrigated cotton under FAO-56 sub-humid baseline (Kc_mid = 1.15, Kc_end = 0.70)",
+        "Standard 180-day stage breakdown (30/50/55/45 days)"
+      ],
+      "limitations": [
+        "Mechanically or chemically defoliated crops drop toward Kc_end = 0.50",
+        "Arid/high-wind semi-arid growing regions typically require FAO-56 RH_min/u2 mid-season adjustment"
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Tables 11 & 12)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-10T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T11-T12-COTTON",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    }
+  ],
+  "unsupported_crops": {
+    "sugarcane": "Excluded from fao56-v1.0.0: FAO-56 Tables 11 and 12 distinguish plant (virgin) vs ratoon sugarcane across 270 to 720 days with Kc_end ranging from 0.75 (dry-off before harvest) to 1.25 (fresh harvest); insufficient cycle/variety/harvest-management specification exists for a single defensible default profile."
+  }
+}
