@@ -17,6 +17,17 @@ from app.schemas.growth_stage import (
     GrowthStageName,
     GrowthStageSpecification,
 )
+from app.schemas.crop_coefficient import (
+    CalendarDateSource,
+    CropCoefficientProfile,
+    CropGrowthCalendar,
+    CropWaterCalculationStatus,
+    DailyCropCoefficient,
+    DailyCropEvapotranspiration,
+    Fao56GrowthStage,
+    KcDeterminationMethod,
+    PeriodCropWaterSummary,
+)
 from app.schemas.location import (
     Block,
     District,
@@ -88,6 +99,16 @@ __all__ = [
     "GrowthStageName",
     "GrowthStageSpecification",
     "ActiveCropCycle",
+    # Crop Coefficients & ETc
+    "Fao56GrowthStage",
+    "KcDeterminationMethod",
+    "CalendarDateSource",
+    "CropWaterCalculationStatus",
+    "CropCoefficientProfile",
+    "CropGrowthCalendar",
+    "DailyCropCoefficient",
+    "DailyCropEvapotranspiration",
+    "PeriodCropWaterSummary",
     # Weather
     "HistoricalWeatherPoint",
     "HistoricalWeatherSeries",
