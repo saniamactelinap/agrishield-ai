@@ -24,15 +24,30 @@ def calculate_daily_etc(
     et0_mm: Optional[float],
     daily_kc: DailyCropCoefficient,
     weather_source: DataSourceMetadata,
+    crop_id: Optional[str] = None,
     kc_source: Optional[DataSourceMetadata] = None,
     rainfall_mm: Optional[float] = None,
     et0_unavailable_reason: Optional[str] = None,
 ) -> DailyCropEvapotranspiration:
     """Calculate single-day crop evapotranspiration (ETc = Kc * ET0).
 
-    Never substitutes zero for missing ET0 or missing Kc. When either input is missing
-    or unavailable, returns an explicit UNAVAILABLE DailyCropEvapotranspiration record.
+    Requires matching dates and (when specified) matching crop identifiers between the
+    ET0 input and the daily Kc record. Never substitutes zero for missing ET0 or missing Kc.
     """
+    if daily_kc.date != target_date:
+        raise ValueError(
+            f"Date mismatch between target ET0 date ({target_date.isoformat()}) "
+            f"and daily Kc date ({daily_kc.date.isoformat()})."
+        )
+    if crop_id is not None:
+        normalized_crop = crop_id.strip().lower()
+        if not normalized_crop:
+            raise ValueError("crop_id must not be blank when specified.")
+        if daily_kc.crop_id.strip().lower() != normalized_crop:
+            raise ValueError(
+                f"Crop mismatch: expected crop_id '{normalized_crop}', "
+                f"got daily Kc for '{daily_kc.crop_id}'."
+            )
     if et0_mm is not None:
         if not math.isfinite(et0_mm):
             raise ValueError("et0_mm must be finite when provided")
@@ -161,6 +176,7 @@ def calculate_period_crop_water(
                 et0_mm=et0_mm,
                 daily_kc=daily_kc,
                 weather_source=water_balance.source,
+                crop_id=profile.crop_id,
                 kc_source=kc_source,
                 rainfall_mm=wb_day.rainfall_mm,
                 et0_unavailable_reason=wb_day.status_reason,
