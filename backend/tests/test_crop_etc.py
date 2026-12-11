@@ -1,10 +1,16 @@
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from pydantic import ValidationError
 
 from app.data.crop_coefficients import get_crop_profile
 from app.schemas.common import DataSourceMetadata, DataSourceType, GeoCoordinate
-from app.schemas.crop_coefficient import CropWaterCalculationStatus
+from app.schemas.crop_coefficient import (
+    CropWaterCalculationStatus,
+    DailyCropCoefficient,
+    Fao56GrowthStage,
+    KcDeterminationMethod,
+)
 from app.schemas.location import LocationReference
 from app.schemas.water_balance import (
     DailyRainfallBalance,
@@ -226,3 +232,53 @@ def test_period_crop_water_complete_partial_missing_calendar_and_unsupported():
     assert unsupported.valid_days == 0
     assert unsupported.total_etc_mm is None
     assert "Cycle variability" in (unsupported.status_reason or "")
+
+
+def test_calculate_daily_etc_date_mismatch_crop_mismatch_and_zero_boundaries():
+    rice = get_crop_profile("rice")
+    assert rice is not None
+    kc_rec = calculate_daily_kc(rice, date(2024, 6, 10), date(2024, 6, 1))
+    weather_meta = _weather_meta()
+
+    # Zero ET0 is physically valid (ETc = 0.0)
+    zero_et0 = calculate_daily_etc(
+        target_date=date(2024, 6, 10),
+        et0_mm=0.0,
+        daily_kc=kc_rec,
+        weather_source=weather_meta,
+        crop_id="rice",
+        kc_source=rice.source,
+    )
+    assert zero_et0.status == CropWaterCalculationStatus.VALID
+    assert zero_et0.etc_mm == pytest.approx(0.0)
+
+    # Zero Kc is invalid per schema constraint (Kc > 0)
+    with pytest.raises(ValidationError):
+        DailyCropCoefficient(
+            date=date(2024, 6, 10),
+            crop_id="rice",
+            growth_stage=Fao56GrowthStage.INITIAL,
+            day_of_season=10,
+            kc_value=0.0,
+            determination_method=KcDeterminationMethod.FAO56_STAGE_CONSTANT,
+            status=CropWaterCalculationStatus.VALID,
+        )
+
+    # Date mismatch rejected explicitly
+    with pytest.raises(ValueError, match="Date mismatch"):
+        calculate_daily_etc(
+            target_date=date(2024, 6, 11),
+            et0_mm=4.0,
+            daily_kc=kc_rec,
+            weather_source=weather_meta,
+        )
+
+    # Crop mismatch rejected explicitly
+    with pytest.raises(ValueError, match="Crop mismatch"):
+        calculate_daily_etc(
+            target_date=date(2024, 6, 10),
+            et0_mm=4.0,
+            daily_kc=kc_rec,
+            weather_source=weather_meta,
+            crop_id="maize",
+        )
