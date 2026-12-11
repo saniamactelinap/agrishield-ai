@@ -241,6 +241,22 @@ def test_get_crop_water_unsupported_crop_returns_422(client: TestClient):
             "planting_date": "2024-06-01",
             "expected_harvest_date": "2024-05-01",
         },
+        {
+            "latitude": 10.7867,
+            "longitude": 79.1378,
+            "crop_id": "rice",
+            "start_date": "2024-06-01",
+            "end_date": "2024-06-05",
+            "planting_date": "2024-06-10",
+        },
+        {
+            "latitude": 10.7867,
+            "longitude": 79.1378,
+            "crop_id": "rice",
+            "start_date": "2024-06-01",
+            "end_date": "2024-06-05",
+            "data_source": "satellite_invalid",
+        },
     ],
 )
 def test_get_crop_water_rejects_invalid_queries(client: TestClient, bad_params):
@@ -275,3 +291,21 @@ def test_get_crop_water_maps_upstream_errors(client: TestClient, exc, expected_s
     assert resp.status_code == expected_status
     if expected_retry_after is not None:
         assert resp.headers.get("Retry-After") == expected_retry_after
+
+
+def test_existing_routes_and_openapi_registration(client: TestClient):
+    health_resp = client.get("/api/health")
+    assert health_resp.status_code == 200
+
+    openapi_resp = client.get("/api/openapi.json")
+    assert openapi_resp.status_code == 200
+    paths = openapi_resp.json()["paths"]
+    for expected_path in (
+        "/api/health",
+        "/api/weather/forecast",
+        "/api/weather/historical",
+        "/api/soil/profile",
+        "/api/water-balance",
+        "/api/crop-water",
+    ):
+        assert expected_path in paths
