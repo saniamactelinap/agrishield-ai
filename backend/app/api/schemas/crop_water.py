@@ -37,6 +37,11 @@ class CropWaterQuery(WaterBalanceQuery):
     def validate_crop_calendar_query(self) -> "CropWaterQuery":
         if self.expected_harvest_date is not None and self.planting_date is None:
             raise ValueError("expected_harvest_date requires planting_date to be provided")
+        if self.planting_date is not None and self.planting_date > self.end_date:
+            raise ValueError(
+                f"planting_date ({self.planting_date}) cannot be later than requested calculation "
+                f"end_date ({self.end_date})"
+            )
         if (
             self.planting_date is not None
             and self.expected_harvest_date is not None
