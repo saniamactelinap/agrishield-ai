@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
-from app.api.routes import crop_water, health, soil, soil_water, water_balance, weather
+from app.api.routes import crop_water, health, irrigation, soil, soil_water, water_balance, weather
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -28,6 +28,7 @@ app.include_router(soil.router, prefix=settings.API_V1_STR)
 app.include_router(water_balance.router, prefix=settings.API_V1_STR)
 app.include_router(crop_water.router, prefix=settings.API_V1_STR)
 app.include_router(soil_water.router, prefix=settings.API_V1_STR)
+app.include_router(irrigation.router, prefix=settings.API_V1_STR)
 
 
 @app.get("/", tags=["Root"])
