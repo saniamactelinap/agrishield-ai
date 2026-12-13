@@ -1,0 +1,147 @@
+{
+  "dataset_version": "fao56-rooting-v1.0.0",
+  "source_publication": "FAO Irrigation and Drainage Paper No. 56 (Allen, Pereira, Raes & Smith, 1998), Chapter 8, Table 22",
+  "profiles": [
+    {
+      "crop_id": "rice",
+      "crop_name": "Rice (Paddy)",
+      "applicable_crop_type": "Paddy / wetland rice (FAO-56 Table 22)",
+      "min_rooting_depth_m": 0.15,
+      "max_rooting_depth_m": 0.5,
+      "max_rooting_depth_upper_m": 1.0,
+      "base_depletion_fraction_p": 0.2,
+      "dataset_version": "fao56-rooting-v1.0.0",
+      "source_publication": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Chapter 8, Table 22",
+      "growth_stage_assumptions": [
+        "Conservative FAO-56 Table 22 lower bound (0.50 m) selected for puddled/structured soils; upper bound reaches 1.00 m.",
+        "Linear root elongation assumed from min_rooting_depth_m (0.15 m) at planting to max_rooting_depth_m at full cover (end of Crop Development stage).",
+        "Depletion fraction adjusted daily via FAO-56 Eq. 83 when valid ETc is available: p = p_table + 0.04 * (5 - ETc), bounded to [0.1, 0.8]."
+      ],
+      "limitations": [
+        "Per FAO-56 Table 22 footnote, p = 0.20 for rice represents a fraction of saturation in flooded/puddled conditions; flooded ponding is not separately modelled here.",
+        "Aerobic or direct-seeded upland rice cultivars may exhibit deeper rooting and different stress thresholds."
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Chapter 8, Table 22)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-13T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T22-RICE",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    },
+    {
+      "crop_id": "maize",
+      "crop_name": "Maize (Grain)",
+      "applicable_crop_type": "Field grain maize / corn (FAO-56 Table 22)",
+      "min_rooting_depth_m": 0.15,
+      "max_rooting_depth_m": 1.0,
+      "max_rooting_depth_upper_m": 1.7,
+      "base_depletion_fraction_p": 0.55,
+      "dataset_version": "fao56-rooting-v1.0.0",
+      "source_publication": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Chapter 8, Table 22",
+      "growth_stage_assumptions": [
+        "Conservative FAO-56 Table 22 lower bound (1.00 m) selected for irrigated agriculture; upper uninhibited bound reaches 1.70 m.",
+        "Linear root elongation assumed from min_rooting_depth_m (0.15 m) at planting to max_rooting_depth_m at end of Development stage.",
+        "Base depletion fraction p_table = 0.55 at ETc = 5 mm/day, adjusted via FAO-56 Eq. 83 bounded to [0.1, 0.8]."
+      ],
+      "limitations": [
+        "Physical hardpans, shallow bedrock, or salinity layers not captured by SoilGrids can restrict actual root penetration below 1.00 m.",
+        "Sweet corn uses slightly lower depletion fraction (0.50) and shallower typical depths."
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Chapter 8, Table 22)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-13T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T22-MAIZE",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    },
+    {
+      "crop_id": "wheat",
+      "crop_name": "Wheat (Spring / Non-Frozen Grain)",
+      "applicable_crop_type": "Spring wheat (FAO-56 Table 22)",
+      "min_rooting_depth_m": 0.15,
+      "max_rooting_depth_m": 1.0,
+      "max_rooting_depth_upper_m": 1.5,
+      "base_depletion_fraction_p": 0.55,
+      "dataset_version": "fao56-rooting-v1.0.0",
+      "source_publication": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Chapter 8, Table 22",
+      "growth_stage_assumptions": [
+        "Conservative FAO-56 Table 22 lower bound (1.00 m) selected for irrigated spring wheat; upper bound reaches 1.50 m (1.80 m for winter wheat).",
+        "Linear root elongation assumed from min_rooting_depth_m (0.15 m) at planting to max_rooting_depth_m at end of Development stage.",
+        "Base depletion fraction p_table = 0.55 at ETc = 5 mm/day, adjusted via FAO-56 Eq. 83 bounded to [0.1, 0.8]."
+      ],
+      "limitations": [
+        "Winter wheat and deep rainfed wheat varieties can extend to 1.5–1.8 m.",
+        "Soil compaction or acidity may constrain observed rooting depth."
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Chapter 8, Table 22)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-13T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T22-WHEAT",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    },
+    {
+      "crop_id": "groundnut",
+      "crop_name": "Groundnut (Peanut)",
+      "applicable_crop_type": "Groundnut / Peanut (FAO-56 Table 22)",
+      "min_rooting_depth_m": 0.15,
+      "max_rooting_depth_m": 0.5,
+      "max_rooting_depth_upper_m": 1.0,
+      "base_depletion_fraction_p": 0.5,
+      "dataset_version": "fao56-rooting-v1.0.0",
+      "source_publication": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Chapter 8, Table 22",
+      "growth_stage_assumptions": [
+        "Conservative FAO-56 Table 22 lower bound (0.50 m) selected; deep sandy soils allow rooting up to 1.00 m.",
+        "Linear root elongation assumed from min_rooting_depth_m (0.15 m) at planting to max_rooting_depth_m at end of Development stage.",
+        "Base depletion fraction p_table = 0.50 at ETc = 5 mm/day, adjusted via FAO-56 Eq. 83 bounded to [0.1, 0.8]."
+      ],
+      "limitations": [
+        "Pegging/pod-zone topsoil drying sensitivity is only partially represented by integrated root-zone RAW."
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Chapter 8, Table 22)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-13T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T22-GROUNDNUT",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    },
+    {
+      "crop_id": "cotton",
+      "crop_name": "Cotton",
+      "applicable_crop_type": "Irrigated cotton (FAO-56 Table 22)",
+      "min_rooting_depth_m": 0.15,
+      "max_rooting_depth_m": 1.0,
+      "max_rooting_depth_upper_m": 1.7,
+      "base_depletion_fraction_p": 0.65,
+      "dataset_version": "fao56-rooting-v1.0.0",
+      "source_publication": "FAO Irrigation and Drainage Paper No. 56 (Allen et al., 1998), Chapter 8, Table 22",
+      "growth_stage_assumptions": [
+        "Conservative FAO-56 Table 22 lower bound (1.00 m) selected; taproots in deep soils can exceed 1.70 m.",
+        "Linear root elongation assumed from min_rooting_depth_m (0.15 m) at planting to max_rooting_depth_m at end of Development stage.",
+        "Base depletion fraction p_table = 0.65 at ETc = 5 mm/day, adjusted via FAO-56 Eq. 83 bounded to [0.1, 0.8]."
+      ],
+      "limitations": [
+        "High p = 0.65 tolerates moderate depletion without immediate stress reduction, though late-season boll retention depends on management."
+      ],
+      "source": {
+        "source_name": "FAO Irrigation and Drainage Paper No. 56 (Chapter 8, Table 22)",
+        "source_type": "DERIVED",
+        "retrieved_at": "2026-12-13T00:00:00Z",
+        "source_record_id": "FAO-IDP-56-T22-COTTON",
+        "spatial_resolution_m": null,
+        "confidence_score": null
+      }
+    }
+  ],
+  "unsupported_crops": {
+    "sugarcane": "Excluded from fao56-rooting-v1.0.0: sugarcane crop coefficients and seasonal cycles remain unsupported until plant vs. ratoon parameterization is added."
+  }
+}
