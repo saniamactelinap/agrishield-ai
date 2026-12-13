@@ -67,6 +67,19 @@ from app.schemas.soil_water import (
     SoilWaterCalculationStatus,
     SoilWaterStressStatus,
 )
+from app.schemas.irrigation import (
+    DailyIrrigationSchedulePoint,
+    IrrigationCalculationStatus,
+    IrrigationEfficiency,
+    IrrigationEfficiencySource,
+    IrrigationMethod,
+    IrrigationRecommendationResponse,
+    IrrigationRequirement,
+    IrrigationScenario,
+    IrrigationSchedule,
+    IrrigationTriggerAssessment,
+    IrrigationTriggerStatus,
+)
 from app.schemas.water import (
     GroundwaterLevelReading,
     ReservoirStatus,
@@ -149,6 +162,18 @@ __all__ = [
     "RootZoneWaterState",
     "DailySoilWaterBalance",
     "PeriodSoilWaterSummary",
+    # Irrigation Decision Support
+    "IrrigationMethod",
+    "IrrigationTriggerStatus",
+    "IrrigationCalculationStatus",
+    "IrrigationEfficiencySource",
+    "IrrigationEfficiency",
+    "IrrigationTriggerAssessment",
+    "IrrigationRequirement",
+    "DailyIrrigationSchedulePoint",
+    "IrrigationSchedule",
+    "IrrigationScenario",
+    "IrrigationRecommendationResponse",
     # Water
     "WaterSourceType",
     "ReservoirStatus",
