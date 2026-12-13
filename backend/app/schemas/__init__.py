@@ -55,6 +55,18 @@ from app.schemas.soil import (
     SoilStatisticSet,
     SoilTextureClass,
 )
+from app.schemas.soil_water import (
+    CropRootingProfile,
+    DailySoilWaterBalance,
+    InitialConditionSourceType,
+    InitialScenarioPreset,
+    InitialSoilWaterCondition,
+    PeriodSoilWaterSummary,
+    RootZoneWaterState,
+    SoilHydraulicProperties,
+    SoilWaterCalculationStatus,
+    SoilWaterStressStatus,
+)
 from app.schemas.water import (
     GroundwaterLevelReading,
     ReservoirStatus,
@@ -126,6 +138,17 @@ __all__ = [
     "ModelledSoilProfile",
     "SoilProfile",
     "SoilMoistureReading",
+    # Root-Zone Soil Water & Hydraulics
+    "SoilWaterCalculationStatus",
+    "SoilWaterStressStatus",
+    "InitialConditionSourceType",
+    "InitialScenarioPreset",
+    "SoilHydraulicProperties",
+    "CropRootingProfile",
+    "InitialSoilWaterCondition",
+    "RootZoneWaterState",
+    "DailySoilWaterBalance",
+    "PeriodSoilWaterSummary",
     # Water
     "WaterSourceType",
     "ReservoirStatus",
