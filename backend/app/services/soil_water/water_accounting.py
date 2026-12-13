@@ -178,6 +178,7 @@ def step_daily_soil_water_balance(
     potential_etc_mm: Optional[float],
     runoff_mm: Optional[float] = None,
     capillary_rise_mm: Optional[float] = None,
+    irrigation_mm: float = 0.0,
 ) -> DailySoilWaterBalance:
     """Advance root-zone depletion one day via FAO-56 Eq. 85 & Eq. 88 with strict mass conservation."""
     if not math.isfinite(starting_depletion_mm) or starting_depletion_mm < 0.0 or starting_depletion_mm > taw_mm + 1e-9:
@@ -212,6 +213,8 @@ def step_daily_soil_water_balance(
         raise ValueError(f"rainfall_mm must be finite and non-negative, got {rainfall_mm}")
     if not math.isfinite(potential_etc_mm) or potential_etc_mm < 0.0:
         raise ValueError(f"potential_etc_mm must be finite and non-negative, got {potential_etc_mm}")
+    if not math.isfinite(irrigation_mm) or irrigation_mm < 0.0:
+        raise ValueError(f"irrigation_mm must be finite and non-negative, got {irrigation_mm}")
 
     flags: List[str] = []
 
@@ -235,8 +238,11 @@ def step_daily_soil_water_balance(
         cr_modelled = False
         flags.append("CAPILLARY_RISE_SIMPLIFIED_ZERO_WATER_TABLE_UNKNOWN")
 
+    if irrigation_mm > 0.0:
+        flags.append("SIMULATED_IRRIGATION_APPLIED")
+
     infiltrated_rain = max(0.0, rainfall_mm - ro_val)
-    tentative_dr = starting_depletion_mm - infiltrated_rain - cr_val + potential_etc_mm
+    tentative_dr = starting_depletion_mm - infiltrated_rain - irrigation_mm - cr_val + potential_etc_mm
 
     if tentative_dr < 0.0:
         dp_val = -tentative_dr
@@ -258,11 +264,11 @@ def step_daily_soil_water_balance(
 
     rain_lost_to_dp = min(infiltrated_rain, dp_val)
     effective_rain = max(0.0, infiltrated_rain - rain_lost_to_dp)
-    net_water_input = (infiltrated_rain + cr_val) - (effective_etc + dp_val)
+    net_water_input = (infiltrated_rain + irrigation_mm + cr_val) - (effective_etc + dp_val)
 
-    # Mass conservation verification: ending_dr - starting_dr == effective_etc + dp_val + ro_val - rainfall_mm - cr_val
+    # Mass conservation verification: ending_dr - starting_dr == effective_etc + dp_val + ro_val - rainfall_mm - irrigation_mm - cr_val
     actual_change = ending_dr - starting_depletion_mm
-    flux_change = effective_etc + dp_val + ro_val - rainfall_mm - cr_val
+    flux_change = effective_etc + dp_val + ro_val - rainfall_mm - irrigation_mm - cr_val
     if abs(actual_change - flux_change) > 1e-6:
         raise AssertionError(
             f"Mass balance mismatch on {target_date}: dDr={actual_change:.8f} != fluxes={flux_change:.8f}"
