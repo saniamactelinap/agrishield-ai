@@ -21,6 +21,7 @@ from app.ingestion.exceptions import (
     ProviderAuthenticationError,
     ProviderConnectionError,
     ProviderRateLimitError,
+    ProviderTimeoutError,
     SchemaNormalizationError,
 )
 from app.schemas.common import DataSourceMetadata, DataSourceType, GeoCoordinate
@@ -285,7 +286,7 @@ class SoilGridsProvider(
                 async with self._create_managed_client() as client:
                     response = await client.get(url, params=query_params)
         except httpx.TimeoutException as exc:
-            raise ProviderConnectionError(
+            raise ProviderTimeoutError(
                 message=f"Request to ISRIC SoilGrids API timed out: {exc}",
                 provider_name=self.provider_name,
             ) from exc
