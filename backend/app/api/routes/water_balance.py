@@ -1,11 +1,9 @@
 """Atmospheric water balance (FAO-56 ET0 and P - ET0) API routes for AgriShield AI."""
 
 from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
-from app.api.routes.weather import _map_ingestion_error_to_http
 from app.api.schemas.water_balance import WaterBalanceQuery
-from app.ingestion.exceptions import IngestionError
 from app.schemas.water_balance import PeriodWaterBalance
 from app.services.water_balance_service import WaterBalanceService
 
@@ -43,28 +41,20 @@ async def get_water_balance(
     ],
 ) -> PeriodWaterBalance:
     """Return daily FAO-56 ET0, rainfall balance, period summary, and provenance."""
-    try:
-        return await water_balance_service.get_water_balance(
-            latitude=query.latitude,
-            longitude=query.longitude,
-            start_date=query.start_date,
-            end_date=query.end_date,
-            data_source_mode=query.data_source,
-            elevation_m=query.elevation_m,
-            state_id=query.state_id,
-            state_name=query.state_name,
-            district_id=query.district_id,
-            district_name=query.district_name,
-            block_id=query.block_id,
-            block_name=query.block_name,
-            village_id=query.village_id,
-            village_name=query.village_name,
-            lgd_code=query.lgd_code,
-        )
-    except IngestionError as exc:
-        raise _map_ingestion_error_to_http(exc) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
+    return await water_balance_service.get_water_balance(
+        latitude=query.latitude,
+        longitude=query.longitude,
+        start_date=query.start_date,
+        end_date=query.end_date,
+        data_source_mode=query.data_source,
+        elevation_m=query.elevation_m,
+        state_id=query.state_id,
+        state_name=query.state_name,
+        district_id=query.district_id,
+        district_name=query.district_name,
+        block_id=query.block_id,
+        block_name=query.block_name,
+        village_id=query.village_id,
+        village_name=query.village_name,
+        lgd_code=query.lgd_code,
+    )
