@@ -1,10 +1,14 @@
 """API request schemas for AgriShield AI FAO-56 water balance endpoints."""
 
 from datetime import date as dt_date, datetime, timedelta, timezone
-import math
 from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.api.schemas.validators import (
+    reject_bool_input,
+    require_finite_float,
+    strip_non_blank_str,
+)
 from app.ingestion.providers.weather.era5 import ERA5_MIN_START_DATE
 from app.schemas.water_balance import WaterBalanceDataSource
 from app.services.water_balance.et0 import MAX_ELEVATION_M, MIN_ELEVATION_M
@@ -61,19 +65,29 @@ class WaterBalanceQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    @field_validator("latitude", "longitude", "elevation_m", mode="before")
+    @field_validator("latitude", "longitude", "elevation_m", "lgd_code", mode="before")
     @classmethod
-    def reject_boolean_numbers(cls, value: Any) -> Any:
-        if isinstance(value, bool):
-            raise ValueError("Numeric parameter must not be a boolean.")
-        return value
+    def reject_boolean_numbers(cls, value: Any, info) -> Any:
+        return reject_bool_input(value, info.field_name)
 
     @field_validator("latitude", "longitude", "elevation_m")
     @classmethod
-    def validate_finite_numbers(cls, value: Optional[float]) -> Optional[float]:
-        if value is not None and not math.isfinite(value):
-            raise ValueError("Numeric parameter must be finite.")
-        return value
+    def validate_finite_numbers(cls, value: Optional[float], info) -> Optional[float]:
+        return require_finite_float(value, info.field_name)
+
+    @field_validator(
+        "state_id",
+        "state_name",
+        "district_id",
+        "district_name",
+        "block_id",
+        "block_name",
+        "village_id",
+        "village_name",
+    )
+    @classmethod
+    def validate_optional_admin_labels(cls, value: Optional[str], info) -> Optional[str]:
+        return strip_non_blank_str(value, info.field_name)
 
     @field_validator("start_date", "end_date", mode="before")
     @classmethod
