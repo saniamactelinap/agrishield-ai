@@ -26,6 +26,10 @@ class ProviderConnectionError(IngestionError):
     """Raised when an external data provider or telemetry endpoint is unreachable or times out."""
 
 
+class ProviderTimeoutError(ProviderConnectionError):
+    """Raised when an external data provider request exceeds configured connect/read/write timeout."""
+
+
 class ProviderAuthenticationError(IngestionError):
     """Raised when authentication credentials (API key, OAuth token, client cert) are missing or invalid."""
 
