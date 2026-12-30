@@ -86,6 +86,20 @@ from app.schemas.water import (
     WaterDemandSupplyBalance,
     WaterSourceType,
 )
+from app.schemas.water_supply import (
+    DailyWaterSupplyPoint,
+    SupplyDataBasis,
+    WaterAllocationLimit,
+    WaterAvailabilityStatus,
+    WaterDeficit,
+    WaterDeliveryConstraint,
+    WaterDemand,
+    WaterSource,
+    WaterSourceType as WaterSupplySourceType,
+    WaterSupplyAssessment,
+    WaterSupplyRecord,
+    WaterSupplyScenario,
+)
 from app.schemas.water_balance import (
     DailyEt0Result,
     DailyRainfallBalance,
@@ -179,6 +193,19 @@ __all__ = [
     "ReservoirStatus",
     "GroundwaterLevelReading",
     "WaterDemandSupplyBalance",
+    # Water Availability & Supply Constraints
+    "WaterSupplySourceType",
+    "WaterAvailabilityStatus",
+    "SupplyDataBasis",
+    "WaterSource",
+    "WaterSupplyRecord",
+    "WaterAllocationLimit",
+    "WaterDeliveryConstraint",
+    "WaterDemand",
+    "WaterDeficit",
+    "DailyWaterSupplyPoint",
+    "WaterSupplyScenario",
+    "WaterSupplyAssessment",
     # Water Balance & ET0
     "WaterBalanceCalculationStatus",
     "WaterBalanceDataSource",
