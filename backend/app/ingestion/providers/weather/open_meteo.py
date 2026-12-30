@@ -20,6 +20,7 @@ from app.ingestion.exceptions import (
     ProviderAuthenticationError,
     ProviderConnectionError,
     ProviderRateLimitError,
+    ProviderTimeoutError,
     SchemaNormalizationError,
 )
 from app.schemas.common import DataSourceMetadata, DataSourceType, GeoCoordinate
@@ -163,7 +164,7 @@ class OpenMeteoForecastProvider(
                 async with self._create_managed_client() as client:
                     response = await client.get(url, params=query_params)
         except httpx.TimeoutException as exc:
-            raise ProviderConnectionError(
+            raise ProviderTimeoutError(
                 message=f"Request to Open-Meteo timed out: {exc}",
                 provider_name=self.provider_name,
             ) from exc
