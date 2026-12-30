@@ -1,10 +1,14 @@
 """API request and response schemas for the weather endpoints."""
 
 from datetime import date, datetime, timezone
-import math
 from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.api.schemas.validators import (
+    reject_bool_input,
+    require_finite_float,
+    strip_non_blank_str,
+)
 from app.ingestion.base import IngestionResult
 from app.ingestion.providers.weather import (
     Era5Dataset,
@@ -80,12 +84,31 @@ class _WeatherLocationQueryBase(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    @field_validator("latitude", "longitude", "lgd_code", mode="before")
+    @classmethod
+    def reject_boolean_numbers(cls, value: Any, info) -> Any:
+        return reject_bool_input(value, info.field_name)
+
     @field_validator("latitude", "longitude")
     @classmethod
-    def validate_finite_coordinates(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("Coordinate value must be finite.")
-        return value
+    def validate_finite_coordinates(cls, value: float, info) -> float:
+        result = require_finite_float(value, info.field_name)
+        assert result is not None
+        return result
+
+    @field_validator(
+        "state_id",
+        "state_name",
+        "district_id",
+        "district_name",
+        "block_id",
+        "block_name",
+        "village_id",
+        "village_name",
+    )
+    @classmethod
+    def validate_optional_admin_labels(cls, value: Optional[str], info) -> Optional[str]:
+        return strip_non_blank_str(value, info.field_name)
 
 
 class WeatherForecastQuery(_WeatherLocationQueryBase):
@@ -101,6 +124,11 @@ class WeatherForecastQuery(_WeatherLocationQueryBase):
         le=16,
         description="Forecast horizon in days (1 to 16)",
     )
+
+    @field_validator("forecast_days", mode="before")
+    @classmethod
+    def reject_boolean_forecast_days(cls, value: Any, info) -> Any:
+        return reject_bool_input(value, info.field_name)
 
 
 class HistoricalWeatherQuery(_WeatherLocationQueryBase):
