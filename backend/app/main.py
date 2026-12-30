@@ -1,6 +1,8 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.api.errors import register_exception_handlers
 from app.core.config import settings
+from app.core.request_context import RequestIdMiddleware
 from app.api.routes import crop_water, health, irrigation, soil, soil_water, water_balance, water_supply, weather
 
 app = FastAPI(
@@ -20,6 +22,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestIdMiddleware)
+
+# Register centralized API exception handlers
+register_exception_handlers(app)
 
 # Register API routers
 app.include_router(health.router, prefix=settings.API_V1_STR, tags=["Health"])
