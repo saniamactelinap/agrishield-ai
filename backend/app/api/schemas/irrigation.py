@@ -1,11 +1,11 @@
 """FastAPI query schema definitions for irrigation recommendation endpoints."""
 
-import math
 from typing import Any, Optional
 
 from pydantic import Field, field_validator, model_validator
 
 from app.api.schemas.soil_water import SoilWaterBalanceQuery
+from app.api.schemas.validators import reject_bool_input, require_finite_float
 from app.schemas.irrigation import IrrigationMethod
 
 
@@ -58,12 +58,21 @@ class IrrigationRecommendationQuery(SoilWaterBalanceQuery):
         "target_depletion_mm",
         "conservative_target_depletion_mm",
         "safety_margin_mm",
+        mode="before",
+    )
+    @classmethod
+    def reject_boolean_values(cls, value: Any, info) -> Any:
+        return reject_bool_input(value, info.field_name)
+
+    @field_validator(
+        "application_efficiency",
+        "target_depletion_mm",
+        "conservative_target_depletion_mm",
+        "safety_margin_mm",
     )
     @classmethod
     def reject_non_finite_values(cls, value: Optional[float], info) -> Optional[float]:
-        if value is not None and not math.isfinite(value):
-            raise ValueError(f"{info.field_name} must be finite")
-        return value
+        return require_finite_float(value, info.field_name)
 
     @model_validator(mode="after")
     def validate_irrigation_query(self) -> "IrrigationRecommendationQuery":
