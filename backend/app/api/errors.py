@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError as PydanticValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.exceptions import (
@@ -239,6 +240,13 @@ def register_exception_handlers(app: FastAPI) -> None:
             payload=app_exc.to_payload(request_id=req_id),
             detail_compat=app_exc.message,
         )
+
+    @app.exception_handler(PydanticValidationError)
+    async def handle_internal_pydantic_error(
+        request: Request, exc: PydanticValidationError
+    ) -> JSONResponse:
+        # Avoid leaking internal model definitions via the ValueError (422) handler.
+        return await handle_unexpected_exception(request, exc)
 
     @app.exception_handler(ValueError)
     async def handle_value_error(request: Request, exc: ValueError) -> JSONResponse:
