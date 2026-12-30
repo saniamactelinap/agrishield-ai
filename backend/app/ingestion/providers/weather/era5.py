@@ -20,6 +20,7 @@ from app.ingestion.exceptions import (
     ProviderAuthenticationError,
     ProviderConnectionError,
     ProviderRateLimitError,
+    ProviderTimeoutError,
     SchemaNormalizationError,
 )
 from app.ingestion.providers.weather.open_meteo import OpenMeteoForecastProvider
@@ -216,7 +217,7 @@ class Era5HistoricalWeatherProvider(
                 async with self._create_managed_client() as client:
                     response = await client.get(url, params=query_params)
         except httpx.TimeoutException as exc:
-            raise ProviderConnectionError(
+            raise ProviderTimeoutError(
                 message=f"Request to Open-Meteo Archive API timed out: {exc}",
                 provider_name=self.provider_name,
             ) from exc
