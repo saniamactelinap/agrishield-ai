@@ -13,6 +13,7 @@ from app.ingestion.exceptions import (
     ProviderAuthenticationError,
     ProviderConnectionError,
     ProviderRateLimitError,
+    ProviderTimeoutError,
     SchemaNormalizationError,
 )
 
@@ -25,6 +26,7 @@ __all__ = [
     # Exceptions
     "IngestionError",
     "ProviderConnectionError",
+    "ProviderTimeoutError",
     "ProviderAuthenticationError",
     "ProviderRateLimitError",
     "ProviderAccessVerificationError",
