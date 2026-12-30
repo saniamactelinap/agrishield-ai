@@ -1,12 +1,16 @@
 """FastAPI query schema definitions for water availability and supply assessment endpoints."""
 
 from datetime import datetime, timezone
-import math
 from typing import Any, List, Optional, Tuple
 
 from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from app.api.schemas.irrigation import IrrigationRecommendationQuery
+from app.api.schemas.validators import (
+    reject_bool_input,
+    require_finite_float,
+    strip_non_blank_str,
+)
 from app.schemas.common import DataSourceMetadata, DataSourceType
 from app.schemas.water_supply import (
     SupplyDataBasis,
@@ -160,12 +164,34 @@ class WaterSupplyAssessmentQuery(IrrigationRecommendationQuery):
         "reduced_supply_factor",
         "hypothetical_allocation_cap_m3",
         "additional_supply_m3",
+        mode="before",
+    )
+    @classmethod
+    def reject_boolean_supply_numbers(cls, value: Any, info) -> Any:
+        return reject_bool_input(value, info.field_name)
+
+    @field_validator(
+        "irrigated_area_ha",
+        "conveyance_efficiency",
+        "max_delivery_rate_m3_day",
+        "available_volume_m3",
+        "daily_flow_m3_day",
+        "total_capacity_m3",
+        "operating_limit_m3_day",
+        "max_total_allocation_m3",
+        "max_daily_allocation_m3_day",
+        "reduced_supply_factor",
+        "hypothetical_allocation_cap_m3",
+        "additional_supply_m3",
     )
     @classmethod
     def reject_non_finite_supply_numbers(cls, value: Optional[float], info) -> Optional[float]:
-        if value is not None and not math.isfinite(value):
-            raise ValueError(f"{info.field_name} must be finite")
-        return value
+        return require_finite_float(value, info.field_name)
+
+    @field_validator("source_id", "source_name")
+    @classmethod
+    def validate_source_labels(cls, value: Optional[str], info) -> Optional[str]:
+        return strip_non_blank_str(value, info.field_name)
 
     @field_validator("supply_observed_at", "supply_valid_until")
     @classmethod
