@@ -5,6 +5,11 @@ from app.schemas.common import (
     DataSourceType,
     GeoCoordinate,
 )
+from app.schemas.data_quality import (
+    DataAvailabilityStatus,
+    DataFreshnessStatus,
+    DataQualityMetadata,
+)
 from app.schemas.crop import (
     Crop,
     CropCategory,
@@ -117,10 +122,13 @@ from app.schemas.weather import (
 )
 
 __all__ = [
-    # Common
+    # Common & Data Quality
     "DataSourceMetadata",
     "DataSourceType",
     "GeoCoordinate",
+    "DataAvailabilityStatus",
+    "DataFreshnessStatus",
+    "DataQualityMetadata",
     # Location
     "LocationLevel",
     "Village",
