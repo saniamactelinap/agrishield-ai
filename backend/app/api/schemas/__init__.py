@@ -5,6 +5,7 @@ from app.api.schemas.irrigation import IrrigationRecommendationQuery
 from app.api.schemas.soil import SoilProfileQuery
 from app.api.schemas.soil_water import SoilWaterBalanceQuery
 from app.api.schemas.water_balance import WaterBalanceQuery
+from app.api.schemas.water_supply import WaterSupplyAssessmentQuery
 from app.api.schemas.weather import (
     HistoricalWeatherQuery,
     WeatherForecastQuery,
@@ -18,6 +19,7 @@ __all__ = [
     "SoilProfileQuery",
     "SoilWaterBalanceQuery",
     "WaterBalanceQuery",
+    "WaterSupplyAssessmentQuery",
     "WeatherForecastQuery",
     "WeatherForecastResponse",
 ]
