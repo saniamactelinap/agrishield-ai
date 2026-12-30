@@ -1,9 +1,13 @@
 """API request schemas for AgriShield AI soil intelligence endpoints."""
 
-import math
 from typing import Any, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.api.schemas.validators import (
+    reject_bool_input,
+    require_finite_float,
+    strip_non_blank_str,
+)
 from app.ingestion.providers.soil import (
     SoilDepthCode,
     SoilPropertyCode,
@@ -91,16 +95,28 @@ class SoilProfileQuery(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    @field_validator("latitude", "longitude", mode="before")
+    @field_validator("latitude", "longitude", "lgd_code", mode="before")
     @classmethod
-    def reject_boolean_coordinates(cls, value: Any) -> Any:
-        if isinstance(value, bool):
-            raise ValueError("Coordinate value must be numeric, not boolean.")
-        return value
+    def reject_boolean_numbers(cls, value: Any, info) -> Any:
+        return reject_bool_input(value, info.field_name)
 
     @field_validator("latitude", "longitude")
     @classmethod
-    def validate_finite_coordinates(cls, value: float) -> float:
-        if not math.isfinite(value):
-            raise ValueError("Coordinate value must be finite.")
-        return value
+    def validate_finite_coordinates(cls, value: float, info) -> float:
+        result = require_finite_float(value, info.field_name)
+        assert result is not None
+        return result
+
+    @field_validator(
+        "state_id",
+        "state_name",
+        "district_id",
+        "district_name",
+        "block_id",
+        "block_name",
+        "village_id",
+        "village_name",
+    )
+    @classmethod
+    def validate_optional_admin_labels(cls, value: Optional[str], info) -> Optional[str]:
+        return strip_non_blank_str(value, info.field_name)
