@@ -1,0 +1,150 @@
+# AgriShield AI — API Error Handling & Data-Quality Reference
+
+This document describes the centralized API error envelope, error codes, HTTP status mappings, request correlation IDs, and data-quality / freshness classifications implemented across the AgriShield AI FastAPI backend.
+
+---
+
+## 1. Request Traceability (`X-Request-ID`)
+
+Every HTTP response emitted by the backend includes an `X-Request-ID` header via `RequestIdMiddleware` (`backend/app/core/request_context.py`):
+
+- If the caller supplies a valid `X-Request-ID` matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, that identifier is propagated across async execution via `contextvars.ContextVar` (isolated per concurrent request), attached to structured application logs via `RequestIdLogFilter`, and echoed in error payloads and response headers.
+- If the header is missing or fails sanitization, the middleware generates a unique 32-character hexadecimal UUID4 identifier.
+
+---
+
+## 2. Standard Error Response Envelope
+
+All centralized exception handlers (`backend/app/api/errors.py`) return an `ErrorEnvelope` (`backend/app/core/exceptions.py`) containing both a structured `error` object and a backward-compatible `detail` field:
+
+```json
+{
+  "error": {
+    "code": "PROVIDER_RATE_LIMITED",
+    "message": "Open-Meteo data provider rate limit exceeded. Please retry later.",
+    "details": {
+      "provider": "Open-Meteo",
+      "retry_after_seconds": 45
+    },
+    "request_id": "trace-soil-123"
+  },
+  "detail": "Open-Meteo data provider rate limit exceeded. Please retry later."
+}
+```
+
+### Security & Privacy Rules
+- Sensitive keys (`token`, `secret`, `password`, `api_key`, `authorization`, `cookie`, etc.) are filtered out by `sanitize_error_details`.
+- Raw upstream messages, internal URLs, hostnames, filesystem paths, and stack traces are never returned in HTTP responses; full exception context is logged server-side with `request_id`.
+
+---
+
+## 3. Error Codes and HTTP Status Mappings
+
+| Error Code | HTTP Status | Source / Trigger Condition | Notes |
+|---|---|---|---|
+| `VALIDATION_ERROR` | `422` | FastAPI `RequestValidationError` (invalid query/path/JSON syntax, out-of-range coordinates, `NaN`/`Inf`, boolean coercion, blank strings) | `error.details.validation_errors` contains field-level issues; `detail` preserves FastAPI list |
+| `INVALID_REQUEST` | `422` (or `400`/`404`/`405`) | Semantic parameter/domain `ValueError` or `InvalidRequestError` (e.g., `start_date > end_date`, invalid overrides) | Safe message preserved |
+| `UNSUPPORTED_CROP` | `422` | `UnsupportedCropError`, `UnsupportedCropRootingError`, `UnsupportedCropApplicationError` | `error.details.crop_id` included when available |
+| `INVALID_SUPPLY_DATA` | `422` | `WaterSourceRegistryError`, `InvalidSupplyDataError` (contradictory supply records or theoretical-only source marked `AVAILABLE`) | Prevents invented supply quantities |
+| `DATA_EXPIRED` | `422` | `DataExpiredError` (input records past `valid_until`) | Never treated as valid supply or observation |
+| `DATA_UNAVAILABLE` | `503` (configurable) | `DataUnavailableError` (missing required data that cannot be fabricated) | Explicit unavailability |
+| `PROVIDER_TIMEOUT` | `503` | `ProviderTimeoutError` (`httpx.TimeoutException` from Open-Meteo, ERA5, or SoilGrids) | Attributes actual provider safely |
+| `PROVIDER_UNAVAILABLE` | `503` | `ProviderConnectionError` (DNS/socket/connection failure) | Attributes actual provider safely |
+| `PROVIDER_RATE_LIMITED` | `503` | `ProviderRateLimitError` (upstream HTTP `429`) | Preserves `Retry-After` response header |
+| `PROVIDER_AUTH_FAILED` | `503` | `ProviderAuthenticationError` / `ProviderAccessVerificationError` (HTTP `401`/`403`) | Never leaks credentials |
+| `UPSTREAM_BAD_RESPONSE` | `502` | `DataExtractionError` / `SchemaNormalizationError` (HTTP `4xx`/`5xx`, invalid JSON, incompatible units) | Prevents corrupted schema propagation |
+| `INTERNAL_ERROR` | `500` | Unhandled `Exception` or unexpected internal Pydantic `ValidationError` | Generic safe message only |
+
+---
+
+## 4. Data-Quality & Provenance Classifications
+
+Provenance and quality metadata (`backend/app/schemas/common.py`, `backend/app/schemas/data_quality.py`, `backend/app/core/data_quality.py`) explicitly separate factual observations from predictions, models, and assumptions:
+
+### `DataSourceType` Classifications
+
+| Value | Meaning & Scientific Boundary |
+|---|---|
+| `OBSERVED` | Physical in-situ sensors, weather stations, or verified ground measurements |
+| `FORECAST` | Numerical weather predictions (`Open-Meteo` Forecast API); forward-looking uncertainty grows with lead time |
+| `REANALYSIS` | Gridded historical atmospheric reanalysis (`ERA5` Archive API); assimilated gridded data, not a station sensor |
+| `MODELLED` | Gridded spatial predictions (`ISRIC SoilGrids v2.0`); digital soil mapping estimates, not lab soil tests |
+| `DERIVED` | Analytical scientific calculations (FAO-56 `ET₀`, `ETc`, root-zone water accounting, supply reconciliation) |
+| `ESTIMATED` | Proxy estimates or explicit scenario assumptions (e.g., scenario depletion presets) |
+| `USER_PROVIDED` | Caller-supplied inputs (e.g., operational farm source declarations, efficiency values) |
+| `UNAVAILABLE` | Explicitly missing or unverified input where data could not be obtained (never zero-filled or fabricated) |
+
+### Freshness & Availability Semantics
+
+- **`DataAvailabilityStatus`:** `AVAILABLE`, `PARTIAL` (when `missing_indicators` exist or `0 < completeness_ratio < 1.0`), `EXPIRED` (`eval_time > valid_until`), `UNAVAILABLE`.
+- **`DataFreshnessStatus`:** `FRESH` (within `fresh_within_seconds`, default 24h), `AGING` (within `stale_after_seconds`, default 7d), `STALE` (older than staleness window), `EXPIRED` (`valid_until` elapsed), `STATIC_REFERENCE` (fixed published reference tables such as FAO-56), `UNKNOWN` (no retrieval timestamp).
+- **Anti-Fabrication Invariants (`DataQualityMetadata`):**
+  - `FORECAST`, `MODELLED`, `ESTIMATED`, `USER_PROVIDED`, `UNAVAILABLE`, and `EXPIRED` datasets cannot be marked `is_verified=True`.
+  - Missing values remain `None` / listed in `missing_indicators` rather than silently replaced by zero.
+  - `confidence_score` is never fabricated.
+
+---
+
+## 5. Example API Responses
+
+### Example Success Response (`GET /api/health`)
+
+Response headers include `X-Request-ID: agri-req-001`.
+
+```json
+{
+  "name": "AgriShield AI",
+  "status": "healthy",
+  "version": "0.1.0"
+}
+```
+
+### Example Validation Error Response (`422 Unprocessable Content`)
+
+Request: `GET /api/water-balance?latitude=nan&longitude=79.13&start_date=2024-06-01&end_date=2024-06-03`
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Request validation failed.",
+    "details": {
+      "validation_errors": [
+        {
+          "field": "latitude",
+          "message": "Value error, latitude must be a finite numeric value.",
+          "type": "value_error"
+        }
+      ]
+    },
+    "request_id": "9f8c2a1b4d7e4a8f9b0c1d2e3f4a5b6c"
+  },
+  "detail": [
+    {
+      "type": "value_error",
+      "loc": ["query", "latitude"],
+      "msg": "Value error, latitude must be a finite numeric value.",
+      "input": "nan",
+      "ctx": {
+        "error": "latitude must be a finite numeric value."
+      }
+    }
+  ]
+}
+```
+
+### Example Upstream Timeout Error Response (`503 Service Unavailable`)
+
+```json
+{
+  "error": {
+    "code": "PROVIDER_TIMEOUT",
+    "message": "ISRIC SoilGrids data provider request timed out and is temporarily unavailable.",
+    "details": {
+      "provider": "ISRIC SoilGrids"
+    },
+    "request_id": "trace-soil-123"
+  },
+  "detail": "ISRIC SoilGrids data provider request timed out and is temporarily unavailable."
+}
+```
