@@ -2,12 +2,9 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Query, status
 
-from app.api.routes.weather import _map_ingestion_error_to_http
 from app.api.schemas.crop_water import CropWaterQuery
-from app.data.crop_coefficients import UnsupportedCropError
-from app.ingestion.exceptions import IngestionError
 from app.schemas.crop_coefficient import PeriodCropWaterSummary
 from app.services.crop_water_service import CropWaterService
 
@@ -43,31 +40,23 @@ async def get_crop_water(
     crop_water_service: Annotated[CropWaterService, Depends(get_crop_water_service)],
 ) -> PeriodCropWaterSummary:
     """Return daily FAO-56 Kc, ETc, completeness indicators, and full provenance."""
-    try:
-        return await crop_water_service.get_crop_water(
-            latitude=query.latitude,
-            longitude=query.longitude,
-            crop_id=query.crop_id,
-            start_date=query.start_date,
-            end_date=query.end_date,
-            planting_date=query.planting_date,
-            expected_harvest_date=query.expected_harvest_date,
-            data_source_mode=query.data_source,
-            elevation_m=query.elevation_m,
-            state_id=query.state_id,
-            state_name=query.state_name,
-            district_id=query.district_id,
-            district_name=query.district_name,
-            block_id=query.block_id,
-            block_name=query.block_name,
-            village_id=query.village_id,
-            village_name=query.village_name,
-            lgd_code=query.lgd_code,
-        )
-    except IngestionError as exc:
-        raise _map_ingestion_error_to_http(exc) from exc
-    except (UnsupportedCropError, ValueError) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
+    return await crop_water_service.get_crop_water(
+        latitude=query.latitude,
+        longitude=query.longitude,
+        crop_id=query.crop_id,
+        start_date=query.start_date,
+        end_date=query.end_date,
+        planting_date=query.planting_date,
+        expected_harvest_date=query.expected_harvest_date,
+        data_source_mode=query.data_source,
+        elevation_m=query.elevation_m,
+        state_id=query.state_id,
+        state_name=query.state_name,
+        district_id=query.district_id,
+        district_name=query.district_name,
+        block_id=query.block_id,
+        block_name=query.block_name,
+        village_id=query.village_id,
+        village_name=query.village_name,
+        lgd_code=query.lgd_code,
+    )
