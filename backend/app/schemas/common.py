@@ -9,10 +9,12 @@ class DataSourceType(str, Enum):
 
     OBSERVED = "OBSERVED"  # Physical sensors, in-situ weather stations, ground truth surveys
     FORECAST = "FORECAST"  # Numerical weather predictions, forward projections
-    ESTIMATED = "ESTIMATED"  # Satellite remote-sensing retrievals, proxy estimations
-    DERIVED = "DERIVED"  # Calculated agronomic balances, empirical indices (e.g. GDD)
+    ESTIMATED = "ESTIMATED"  # Proxy or empirical estimations (e.g., scenario defaults, remote proxies)
+    DERIVED = "DERIVED"  # Calculated agronomic balances, empirical indices (e.g. GDD, FAO-56 ET0)
     REANALYSIS = "REANALYSIS"  # Gridded historical atmospheric reanalysis (e.g., ERA5)
     MODELLED = "MODELLED"  # Gridded digital soil/environmental spatial models (e.g., SoilGrids)
+    USER_PROVIDED = "USER_PROVIDED"  # Caller/farmer-declared operational inputs (never verified sensor truth)
+    UNAVAILABLE = "UNAVAILABLE"  # Explicitly missing or unverified input where data could not be obtained
 
 
 class DataSourceMetadata(BaseModel):
