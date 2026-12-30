@@ -1,11 +1,15 @@
 """FastAPI query schema definitions for root-zone soil water balance endpoints."""
 
-import math
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import Field, field_validator, model_validator
 
 from app.api.schemas.crop_water import CropWaterQuery
+from app.api.schemas.validators import (
+    reject_bool_input,
+    require_finite_float,
+    strip_non_blank_str,
+)
 from app.schemas.soil_water import InitialScenarioPreset
 from app.services.soil_water.root_zone import MAX_VALID_ROOTING_DEPTH_M
 
@@ -58,12 +62,27 @@ class SoilWaterBalanceQuery(CropWaterQuery):
         "override_rooting_depth_m",
         "override_field_capacity_m3_m3",
         "override_wilting_point_m3_m3",
+        mode="before",
+    )
+    @classmethod
+    def reject_booleans(cls, value: Any, info) -> Any:
+        return reject_bool_input(value, info.field_name)
+
+    @field_validator(
+        "initial_depletion_mm",
+        "measured_vwc_m3_m3",
+        "override_rooting_depth_m",
+        "override_field_capacity_m3_m3",
+        "override_wilting_point_m3_m3",
     )
     @classmethod
     def reject_non_finite(cls, value: Optional[float], info) -> Optional[float]:
-        if value is not None and not math.isfinite(value):
-            raise ValueError(f"{info.field_name} must be finite")
-        return value
+        return require_finite_float(value, info.field_name)
+
+    @field_validator("measured_source_name")
+    @classmethod
+    def validate_measured_source_name(cls, value: Optional[str], info) -> Optional[str]:
+        return strip_non_blank_str(value, info.field_name)
 
     @model_validator(mode="after")
     def validate_initial_and_overrides(self) -> "SoilWaterBalanceQuery":
