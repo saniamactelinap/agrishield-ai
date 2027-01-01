@@ -1,14 +1,59 @@
 """Abstract base classes and core contracts for AgriShield AI data ingestion."""
 
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import time
-from typing import Any, Dict, Generic, Optional, TypeVar
+from typing import Any, Dict, Generic, List, Optional, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.common import DataSourceMetadata, DataSourceType
 from app.schemas.location import LocationReference
 from app.ingestion.exceptions import ProviderAccessVerificationError
+from app.ingestion.response_cache import CacheMetadata
+
+_ingest_cache_meta_var: ContextVar[Optional[List[CacheMetadata]]] = ContextVar(
+    "agrishield_ingest_cache_meta",
+    default=None,
+)
+_normalize_retrieved_at_var: ContextVar[Optional[datetime]] = ContextVar(
+    "agrishield_normalize_retrieved_at",
+    default=None,
+)
+_last_fetch_retrieved_at_var: ContextVar[Optional[datetime]] = ContextVar(
+    "agrishield_last_fetch_retrieved_at",
+    default=None,
+)
+
+
+def record_fetch_cache_metadata(cache_metadata: CacheMetadata) -> None:
+    """Record retrieval/cache timing metadata in the active task context."""
+    sink = _ingest_cache_meta_var.get()
+    if sink is not None:
+        sink.append(cache_metadata)
+    else:
+        _last_fetch_retrieved_at_var.set(cache_metadata.retrieved_at)
+
+
+def resolve_normalization_retrieved_at(
+    explicit_retrieved_at: Optional[datetime] = None,
+) -> datetime:
+    """Resolve the UTC retrieval timestamp for normalization without fabricating cache-hit times."""
+    if explicit_retrieved_at is not None:
+        if explicit_retrieved_at.tzinfo is None or explicit_retrieved_at.utcoffset() is None:
+            return explicit_retrieved_at.replace(tzinfo=timezone.utc)
+        return explicit_retrieved_at.astimezone(timezone.utc)
+
+    scoped_ts = _normalize_retrieved_at_var.get()
+    if scoped_ts is not None:
+        return scoped_ts
+
+    fetched_ts = _last_fetch_retrieved_at_var.get()
+    if fetched_ts is not None:
+        _last_fetch_retrieved_at_var.set(None)
+        return fetched_ts
+
+    return datetime.now(timezone.utc)
 
 T = TypeVar("T")  # Target normalized Pydantic model or collection
 P = TypeVar("P", bound="IngestionParameters")  # Query parameters type
@@ -89,6 +134,10 @@ class IngestionResult(BaseModel, Generic[T]):
     duration_ms: float = Field(..., ge=0.0, description="Pipeline execution duration in milliseconds")
     fetched_at: datetime = Field(..., description="Timestamp when raw data was retrieved")
     raw_record_count: int = Field(default=1, ge=0, description="Number of raw input records processed")
+    cache_metadata: Optional[CacheMetadata] = Field(
+        default=None,
+        description="Optional cache-hit and original upstream retrieval timing metadata",
+    )
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
@@ -122,12 +171,13 @@ class BaseIngestionProvider(ABC, Generic[T, P]):
         source_record_id: Optional[str] = None,
         confidence_score: Optional[float] = None,
         spatial_resolution_m: Optional[float] = None,
+        retrieved_at: Optional[datetime] = None,
     ) -> DataSourceMetadata:
         """Generate standardized DataSourceMetadata preserving exact provenance."""
         return DataSourceMetadata(
             source_name=self.provider_name,
             source_type=self.source_type,
-            retrieved_at=datetime.now(timezone.utc),
+            retrieved_at=retrieved_at or _normalize_retrieved_at_var.get() or datetime.now(timezone.utc),
             source_record_id=source_record_id,
             spatial_resolution_m=spatial_resolution_m or self.default_spatial_resolution_m,
             confidence_score=confidence_score,
@@ -172,19 +222,33 @@ class BaseIngestionProvider(ABC, Generic[T, P]):
                 )
 
         start_time = time.perf_counter()
-        fetched_at = datetime.now(timezone.utc)
+        meta_sink: List[CacheMetadata] = []
+        sink_token = _ingest_cache_meta_var.set(meta_sink)
+        try:
+            raw_data = await self.fetch_raw(params)
+        finally:
+            _ingest_cache_meta_var.reset(sink_token)
 
-        raw_data = await self.fetch_raw(params)
-        normalized_data = self.normalize(raw_data, params)
+        cache_meta = meta_sink[-1] if meta_sink else None
+        effective_fetched_at = (
+            cache_meta.retrieved_at if cache_meta is not None else datetime.now(timezone.utc)
+        )
+
+        ts_token = _normalize_retrieved_at_var.set(effective_fetched_at)
+        try:
+            normalized_data = self.normalize(raw_data, params)
+        finally:
+            _normalize_retrieved_at_var.reset(ts_token)
 
         duration_ms = (time.perf_counter() - start_time) * 1000.0
 
-        metadata = self.build_metadata()
+        metadata = self.build_metadata(retrieved_at=effective_fetched_at)
 
         return IngestionResult(
             data=normalized_data,
             metadata=metadata,
             duration_ms=duration_ms,
-            fetched_at=fetched_at,
+            fetched_at=effective_fetched_at,
+            cache_metadata=cache_meta,
         )
 
