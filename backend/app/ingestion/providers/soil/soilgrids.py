@@ -15,6 +15,8 @@ from app.ingestion.base import (
     BaseIngestionProvider,
     IngestionParameters,
     ProviderStatus,
+    record_fetch_cache_metadata,
+    resolve_normalization_retrieved_at,
 )
 from app.ingestion.exceptions import (
     DataExtractionError,
@@ -22,6 +24,8 @@ from app.ingestion.exceptions import (
     SchemaNormalizationError,
 )
 from app.ingestion.http_client import SharedHttpClient
+from app.ingestion.response_cache import BoundedResponseCache, ProviderCacheRegistry
+from app.ingestion.retry import NowFn
 from app.schemas.common import DataSourceMetadata, DataSourceType, GeoCoordinate
 from app.schemas.soil import (
     ModelledSoilProfile,
@@ -225,10 +229,23 @@ class SoilGridsProvider(
         client: Optional[httpx.AsyncClient] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         app_settings: Optional[Settings] = None,
+        response_cache: Optional[BoundedResponseCache] = None,
+        cache_ttl_seconds: Optional[float] = None,
+        now_fn: Optional[NowFn] = None,
     ) -> None:
         self._client = client
         self._transport = transport
         self._settings = app_settings or settings
+        self._cache = (
+            response_cache
+            if response_cache is not None
+            else BoundedResponseCache(max_entries=self._settings.PROVIDER_CACHE_MAX_ENTRIES)
+        )
+        ttl_seconds = (
+            self._settings.SOILGRIDS_CACHE_TTL_SECONDS
+            if cache_ttl_seconds is None
+            else cache_ttl_seconds
+        )
         self._http = SharedHttpClient(
             provider_name=self.provider_name,
             connect_timeout_seconds=self._settings.SOILGRIDS_CONNECT_TIMEOUT_SECONDS,
@@ -243,7 +260,16 @@ class SoilGridsProvider(
                 "(HTTP 429; Fair Use limit is 5 calls/minute)."
             ),
             error_reason_keys=("detail", "message"),
+            now_fn=now_fn,
+            response_cache=self._cache,
+            cache_ttl_seconds=ttl_seconds,
+            cache_namespace=ProviderCacheRegistry.SOILGRIDS_SCOPE,
         )
+
+    @property
+    def response_cache(self) -> BoundedResponseCache:
+        """Return the bounded response cache bound to this provider."""
+        return self._cache
 
     @staticmethod
     def _extract_api_error_reason(payload: Dict[str, Any]) -> Optional[str]:
@@ -283,10 +309,18 @@ class SoilGridsProvider(
         self,
         endpoint_path: str,
         query_params: Optional[Sequence[Tuple[str, Any]]] = None,
+        *,
+        use_cache: bool = True,
     ) -> Dict[str, Any]:
         """Execute an HTTP GET request against the configured ISRIC SoilGrids API."""
         url = f"{self._settings.SOILGRIDS_API_URL.rstrip('/')}/{endpoint_path.lstrip('/')}"
-        return await self._http.get_json(url, params=query_params)
+        result = await self._http.get_json_with_metadata(
+            url,
+            params=query_params,
+            use_cache=use_cache,
+        )
+        record_fetch_cache_metadata(result.cache_metadata)
+        return result.payload
 
     async def verify_access(self) -> ProviderStatus:
         """Verify ISRIC SoilGrids API reachability using the lightweight /properties/layers endpoint."""
@@ -294,7 +328,7 @@ class SoilGridsProvider(
         start = time.perf_counter()
 
         try:
-            payload = await self._get_json("properties/layers")
+            payload = await self._get_json("properties/layers", use_cache=False)
             if not isinstance(payload.get("layers"), list):
                 raise DataExtractionError(
                     message="ISRIC SoilGrids /properties/layers response did not include a layers list.",
@@ -355,6 +389,8 @@ class SoilGridsProvider(
         self,
         raw_data: Any,
         params: SoilGridsParameters,
+        *,
+        retrieved_at: Optional[datetime] = None,
     ) -> ModelledSoilProfile:
         """Synchronously validate and normalize raw SoilGrids GeoJSON into ModelledSoilProfile."""
         if not isinstance(raw_data, dict):
@@ -411,18 +447,18 @@ class SoilGridsProvider(
             if req_coords is not None
             else "unknown"
         )
-        retrieved_at = datetime.now(timezone.utc)
+        resolved_retrieved_at = resolve_normalization_retrieved_at(retrieved_at)
 
         metadata = DataSourceMetadata(
             source_name=self.provider_name,
             source_type=self.source_type,
-            retrieved_at=retrieved_at,
+            retrieved_at=resolved_retrieved_at,
             source_record_id=f"soilgrids:v2.0:{coord_tag}",
             spatial_resolution_m=self.default_spatial_resolution_m,
             confidence_score=None,
         )
 
-        profile_id = f"soilgrids-v2-{coord_tag}-{retrieved_at.strftime('%Y%m%dT%H%M%SZ')}"
+        profile_id = f"soilgrids-v2-{coord_tag}-{resolved_retrieved_at.strftime('%Y%m%dT%H%M%SZ')}"
 
         try:
             return ModelledSoilProfile(
