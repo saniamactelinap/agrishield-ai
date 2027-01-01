@@ -162,3 +162,17 @@ All external data providers (`OpenMeteoForecastProvider`, `Era5HistoricalWeather
   - When used with `async with Provider(...)`, `SharedHttpClient` allocates one pooled client for the context scope and closes it cleanly on exit.
   - When invoked standalone without an active context or injected client, a bounded ephemeral client is opened and immediately closed after the request completes so transports are not leaked.
 - **Provider-Specific Timeouts:** Explicit `connect`, `read`, `write`, and `pool` timeouts are applied per request using each provider's configured timeouts (`OPEN_METEO_*_TIMEOUT_SECONDS` or `SOILGRIDS_*_TIMEOUT_SECONDS`).
+
+---
+
+## 7. Retry, Exponential Backoff & Rate-Limit Policy
+
+Transient upstream transport and server failures are handled centrally in `SharedHttpClient` using `RetryPolicy` (`backend/app/ingestion/retry.py`):
+
+- **Idempotency Guard:** Automated retries apply only to safe, idempotent methods (`GET`, `HEAD`, `OPTIONS`). Non-idempotent requests (e.g., `POST`) fail immediately without automatic retries.
+- **Eligible Transient Failures:** `httpx.TimeoutException` (Connect/Read/Write/Pool timeouts), `httpx.RequestError` (DNS/socket/connection errors), HTTP `429` (rate limit), and HTTP `500`, `502`, `503`, `504`.
+- **Permanent Failures (Zero Retries):** HTTP `400`, `401`, `403`, `404`, `422`, other non-429 `4xx` responses, malformed JSON bodies, non-object JSON payloads, and provider-level error flags (`error: true` or SoilGrids error payloads) fail after a single attempt.
+- **Exponential Backoff & Bounded Jitter:** Delay follows $\min(\text{base} \times 2^{\text{retry\_index}}, \text{max\_backoff})$ (`HTTP_RETRY_BACKOFF_BASE_SECONDS=0.25`, `HTTP_RETRY_BACKOFF_MAX_SECONDS=4.0`), adjusted by symmetric jitter within $\pm \text{HTTP\_RETRY\_JITTER\_FACTOR}$ (`0.2`) and clamped to `[0.0, HTTP_RETRY_BACKOFF_MAX_SECONDS]`.
+- **Maximum Attempts & Cumulative Budget:** Retries stop once `HTTP_RETRY_MAX_ATTEMPTS` (`3` total attempts) is reached or when the next sleep would exceed remaining `HTTP_RETRY_MAX_TOTAL_SECONDS` (`10.0`s).
+- **`Retry-After` Semantics:** `parse_retry_after` parses both numeric seconds and RFC 7231 HTTP-date headers (UTC-normalized; past dates clamp to `0.0`s; malformed values safely return `None`). If an upstream `Retry-After` delay exceeds either `HTTP_RETRY_BACKOFF_MAX_SECONDS` or the remaining cumulative budget, retries abort immediately so requests never stall, preserving `retry_after_seconds` on `ProviderRateLimitError`.
+- **Provider Error Preservation:** Exhausted retries raise provider-attributed `ProviderTimeoutError` (subclass of `ProviderConnectionError`), `ProviderConnectionError`, `ProviderRateLimitError`, `ProviderAuthenticationError`, or `DataExtractionError` mapped by centralized API error handlers without exposing credentials or raw upstream payloads.
