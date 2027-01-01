@@ -16,6 +16,12 @@ from app.ingestion.exceptions import (
     ProviderTimeoutError,
     SchemaNormalizationError,
 )
+from app.ingestion.http_client import (
+    SharedHttpClient,
+    build_http_limits,
+    build_http_timeout,
+    create_shared_http_client,
+)
 
 __all__ = [
     # Base contracts
@@ -23,6 +29,11 @@ __all__ = [
     "IngestionParameters",
     "IngestionResult",
     "ProviderStatus",
+    # Shared HTTP infrastructure
+    "SharedHttpClient",
+    "build_http_limits",
+    "build_http_timeout",
+    "create_shared_http_client",
     # Exceptions
     "IngestionError",
     "ProviderConnectionError",
