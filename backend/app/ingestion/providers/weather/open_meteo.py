@@ -14,6 +14,8 @@ from app.ingestion.base import (
     BaseIngestionProvider,
     IngestionParameters,
     ProviderStatus,
+    record_fetch_cache_metadata,
+    resolve_normalization_retrieved_at,
 )
 from app.ingestion.exceptions import (
     DataExtractionError,
@@ -21,6 +23,8 @@ from app.ingestion.exceptions import (
     SchemaNormalizationError,
 )
 from app.ingestion.http_client import SharedHttpClient
+from app.ingestion.response_cache import BoundedResponseCache, ProviderCacheRegistry
+from app.ingestion.retry import NowFn
 from app.schemas.common import DataSourceMetadata, DataSourceType, GeoCoordinate
 from app.schemas.location import LocationReference
 from app.schemas.weather import WeatherForecastPoint, WeatherForecastSeries
@@ -105,10 +109,23 @@ class OpenMeteoForecastProvider(
         client: Optional[httpx.AsyncClient] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         app_settings: Optional[Settings] = None,
+        response_cache: Optional[BoundedResponseCache] = None,
+        cache_ttl_seconds: Optional[float] = None,
+        now_fn: Optional[NowFn] = None,
     ) -> None:
         self._client = client
         self._transport = transport
         self._settings = app_settings or settings
+        self._cache = (
+            response_cache
+            if response_cache is not None
+            else BoundedResponseCache(max_entries=self._settings.PROVIDER_CACHE_MAX_ENTRIES)
+        )
+        ttl_seconds = (
+            self._settings.WEATHER_FORECAST_CACHE_TTL_SECONDS
+            if cache_ttl_seconds is None
+            else cache_ttl_seconds
+        )
         self._http = SharedHttpClient(
             provider_name=self.provider_name,
             connect_timeout_seconds=self._settings.OPEN_METEO_CONNECT_TIMEOUT_SECONDS,
@@ -120,7 +137,16 @@ class OpenMeteoForecastProvider(
             api_error_extractor=self._extract_api_error_reason,
             rate_limit_message="Open-Meteo rate limit exceeded (HTTP 429).",
             error_reason_keys=("reason",),
+            now_fn=now_fn,
+            response_cache=self._cache,
+            cache_ttl_seconds=ttl_seconds,
+            cache_namespace=ProviderCacheRegistry.FORECAST_SCOPE,
         )
+
+    @property
+    def response_cache(self) -> BoundedResponseCache:
+        """Return the bounded response cache bound to this provider."""
+        return self._cache
 
     @staticmethod
     def _extract_api_error_reason(payload: Dict[str, Any]) -> Optional[str]:
@@ -158,12 +184,20 @@ class OpenMeteoForecastProvider(
         # no single fixed grid resolution applies across all regions.
         return None
 
-    async def _get_json(self, query_params: Dict[str, Any]) -> Dict[str, Any]:
+    async def _get_json(
+        self,
+        query_params: Dict[str, Any],
+        *,
+        use_cache: bool = True,
+    ) -> Dict[str, Any]:
         """Execute an HTTP GET request against Open-Meteo and return parsed JSON."""
-        return await self._http.get_json(
+        result = await self._http.get_json_with_metadata(
             self._settings.OPEN_METEO_FORECAST_URL,
             params=query_params,
+            use_cache=use_cache,
         )
+        record_fetch_cache_metadata(result.cache_metadata)
+        return result.payload
 
     async def verify_access(self) -> ProviderStatus:
         """Verify Open-Meteo endpoint reachability with a lightweight forecast probe."""
@@ -178,7 +212,7 @@ class OpenMeteoForecastProvider(
         }
 
         try:
-            await self._get_json(probe_params)
+            await self._get_json(probe_params, use_cache=False)
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             return ProviderStatus(
                 provider_name=self.provider_name,
@@ -260,6 +294,8 @@ class OpenMeteoForecastProvider(
         self,
         raw_data: Any,
         params: OpenMeteoForecastParameters,
+        *,
+        retrieved_at: Optional[datetime] = None,
     ) -> WeatherForecastSeries:
         """Synchronously validate and normalize raw Open-Meteo JSON into WeatherForecastSeries.
 
@@ -286,7 +322,7 @@ class OpenMeteoForecastProvider(
             )
 
         source_tz = self._extract_source_timezone(raw_data)
-        reference_time = datetime.now(timezone.utc)
+        reference_time = resolve_normalization_retrieved_at(retrieved_at)
         granularity = getattr(params, "granularity", ForecastGranularity.DAILY)
 
         lat = raw_data.get("latitude")
