@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.api.errors import register_exception_handlers
 from app.core.config import settings
+from app.core.http_pool import app_lifespan
 from app.core.request_context import RequestIdMiddleware
 from app.api.routes import crop_water, health, irrigation, soil, soil_water, water_balance, water_supply, weather
 
@@ -12,6 +13,7 @@ app = FastAPI(
     docs_url=f"{settings.API_V1_STR}/docs",
     redoc_url=f"{settings.API_V1_STR}/redoc",
     openapi_url=f"{settings.API_V1_STR}/openapi.json",
+    lifespan=app_lifespan,
 )
 
 # Configure CORS for frontend access
