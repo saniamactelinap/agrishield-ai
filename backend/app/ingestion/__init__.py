@@ -14,6 +14,7 @@ from app.ingestion.exceptions import (
     ProviderConnectionError,
     ProviderRateLimitError,
     ProviderTimeoutError,
+    ResponseSizeLimitError,
     SchemaNormalizationError,
 )
 from app.ingestion.http_client import (
@@ -64,6 +65,7 @@ __all__ = [
     "ProviderRateLimitError",
     "ProviderAccessVerificationError",
     "DataExtractionError",
+    "ResponseSizeLimitError",
     "SchemaNormalizationError",
 ]
 
