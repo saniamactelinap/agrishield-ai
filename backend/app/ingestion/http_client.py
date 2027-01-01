@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone
 from types import TracebackType
-from typing import Any, Callable, Dict, Optional, Sequence, Type
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple, Type
 import httpx
 
 from app.core.config import Settings, settings
@@ -13,12 +13,21 @@ from app.ingestion.exceptions import (
     ProviderConnectionError,
     ProviderRateLimitError,
     ProviderTimeoutError,
+    ResponseSizeLimitError,
 )
 from app.ingestion.response_cache import (
     BoundedResponseCache,
     CacheMetadata,
     CachedJsonResult,
     build_provider_cache_key,
+)
+from app.ingestion.response_safety import (
+    DEFAULT_MAX_JSON_NESTING_DEPTH,
+    extract_error_reason_from_bytes,
+    parse_safe_json_object,
+    read_bounded_error_bytes,
+    read_bounded_stream_bytes,
+    validate_json_content_type,
 )
 from app.ingestion.retry import (
     JitterRngFn,
@@ -148,6 +157,8 @@ class SharedHttpClient:
         response_cache: Optional[BoundedResponseCache] = None,
         cache_ttl_seconds: float = 0.0,
         cache_namespace: Optional[str] = None,
+        max_response_bytes: Optional[int] = None,
+        max_json_nesting_depth: int = DEFAULT_MAX_JSON_NESTING_DEPTH,
     ) -> None:
         self.provider_name = provider_name
         self._connect_timeout_seconds = connect_timeout_seconds
@@ -166,7 +177,23 @@ class SharedHttpClient:
         self._response_cache = response_cache
         self._cache_ttl_seconds = float(cache_ttl_seconds)
         self._cache_namespace = (cache_namespace or provider_name).strip()
+        resolved_max_bytes = (
+            self._settings.HTTP_MAX_RESPONSE_BYTES
+            if max_response_bytes is None
+            else max_response_bytes
+        )
+        if isinstance(resolved_max_bytes, bool) or resolved_max_bytes < 1:
+            raise ValueError("max_response_bytes must be a positive integer (>= 1).")
+        self._max_response_bytes: int = int(resolved_max_bytes)
+        if isinstance(max_json_nesting_depth, bool) or max_json_nesting_depth < 1:
+            raise ValueError("max_json_nesting_depth must be a positive integer (>= 1).")
+        self._max_json_nesting_depth: int = int(max_json_nesting_depth)
         self._owned_client: Optional[httpx.AsyncClient] = None
+
+    @property
+    def max_response_bytes(self) -> int:
+        """Return configured maximum permitted upstream response body size in bytes."""
+        return self._max_response_bytes
 
     @property
     def retry_policy(self) -> RetryPolicy:
@@ -232,26 +259,165 @@ class SharedHttpClient:
             await self._owned_client.aclose()
         self._owned_client = None
 
-    async def _send_single_request(
+    async def _stream_single_attempt(
         self,
-        method: str,
+        client: httpx.AsyncClient,
+        http_method: str,
         url: str,
         *,
         params: Optional[Any],
         timeout: httpx.Timeout,
         headers: Dict[str, str],
-    ) -> httpx.Response:
+        policy: RetryPolicy,
+        method_retryable: bool,
+        has_next_attempt: bool,
+        attempt: int,
+        remaining_budget: float,
+    ) -> Tuple[str, Any, Any]:
+        """Open a streamed HTTP request, enforce retry/safety bounds before full buffering, and close cleanly."""
+        async with client.stream(
+            http_method,
+            url,
+            params=params,
+            timeout=timeout,
+            headers=headers,
+        ) as response:
+            status_code = response.status_code
+
+            if (
+                policy.is_status_retryable(status_code)
+                and method_retryable
+                and has_next_attempt
+            ):
+                retry_after: Optional[float] = None
+                raw_retry_after = response.headers.get("Retry-After")
+                if raw_retry_after is not None:
+                    retry_after = parse_retry_after(raw_retry_after, now=self._now_fn())
+                delay = compute_backoff_delay(
+                    attempt,
+                    policy,
+                    remaining_budget_seconds=remaining_budget,
+                    retry_after_seconds=retry_after,
+                    jitter_rng=self._jitter_rng,
+                )
+                if delay is not None:
+                    return ("retry", delay, status_code)
+
+            if status_code in (401, 403):
+                raise ProviderAuthenticationError(
+                    message=f"Authentication or authorization failed (HTTP {status_code}).",
+                    provider_name=self.provider_name,
+                    details={"status_code": status_code},
+                )
+
+            if status_code == 429:
+                retry_after = parse_retry_after(
+                    response.headers.get("Retry-After"),
+                    now=self._now_fn(),
+                )
+                msg = self._rate_limit_message or (
+                    f"{self.provider_name} rate limit exceeded (HTTP 429)."
+                )
+                raise ProviderRateLimitError(
+                    message=msg,
+                    provider_name=self.provider_name,
+                    retry_after_seconds=retry_after,
+                    details={"status_code": status_code},
+                )
+
+            content_type = response.headers.get("content-type")
+            if status_code >= 400:
+                err_bytes = await read_bounded_error_bytes(
+                    response,
+                    max_bytes=self._max_response_bytes,
+                )
+                reason = extract_error_reason_from_bytes(
+                    err_bytes,
+                    status_code=status_code,
+                    content_type=content_type,
+                    json_keys=self._error_reason_keys,
+                )
+                raise DataExtractionError(
+                    message=f"{self.provider_name} API request failed (HTTP {status_code}): {reason}",
+                    provider_name=self.provider_name,
+                    details={"status_code": status_code, "reason": reason},
+                )
+
+            # Successful HTTP response: validate Content-Type before streaming full payload
+            validate_json_content_type(content_type, provider_name=self.provider_name)
+            raw_bytes = await read_bounded_stream_bytes(
+                response,
+                max_bytes=self._max_response_bytes,
+                provider_name=self.provider_name,
+            )
+            return ("ok", raw_bytes, content_type)
+
+    async def _send_and_stream_attempt(
+        self,
+        http_method: str,
+        url: str,
+        *,
+        params: Optional[Any],
+        timeout: httpx.Timeout,
+        headers: Dict[str, str],
+        policy: RetryPolicy,
+        method_retryable: bool,
+        has_next_attempt: bool,
+        attempt: int,
+        remaining_budget: float,
+    ) -> Tuple[str, Any, Any]:
         active_client = self._injected_client or self._owned_client
         if active_client is not None and not active_client.is_closed:
-            return await active_client.request(
-                method,
+            return await self._stream_single_attempt(
+                active_client,
+                http_method,
                 url,
                 params=params,
                 timeout=timeout,
                 headers=headers,
+                policy=policy,
+                method_retryable=method_retryable,
+                has_next_attempt=has_next_attempt,
+                attempt=attempt,
+                remaining_budget=remaining_budget,
             )
+
         async with self._create_pooled_client() as ephemeral_client:
-            return await ephemeral_client.request(method, url, params=params)
+            return await self._stream_single_attempt(
+                ephemeral_client,
+                http_method,
+                url,
+                params=params,
+                timeout=timeout,
+                headers=headers,
+                policy=policy,
+                method_retryable=method_retryable,
+                has_next_attempt=has_next_attempt,
+                attempt=attempt,
+                remaining_budget=remaining_budget,
+            )
+
+    def _validate_and_decode_json_bytes(
+        self,
+        raw_bytes: bytes,
+        *,
+        content_type: Optional[str],
+    ) -> Dict[str, Any]:
+        payload = parse_safe_json_object(
+            raw_bytes,
+            provider_name=self.provider_name,
+            content_type=content_type,
+            max_nesting_depth=self._max_json_nesting_depth,
+        )
+        if self._api_error_extractor is not None:
+            api_error = self._api_error_extractor(payload)
+            if api_error is not None:
+                raise DataExtractionError(
+                    message=f"{self.provider_name} returned an API error: {api_error}",
+                    provider_name=self.provider_name,
+                    details={"reason": api_error},
+                )
+        return payload
 
     async def _execute_json_request_with_retry(
         self,
@@ -260,7 +426,7 @@ class SharedHttpClient:
         params: Optional[Any],
         http_method: str,
     ) -> tuple[Dict[str, Any], datetime]:
-        """Execute HTTP request with bounded retry/backoff and return validated JSON + UTC timestamp."""
+        """Execute HTTP request with bounded retry/backoff and streaming safety validation."""
         timeout = self.build_timeout()
         headers = self.build_headers()
         policy = self._retry_policy
@@ -270,12 +436,17 @@ class SharedHttpClient:
         for attempt in range(policy.max_attempts):
             has_next_attempt = (attempt + 1) < policy.max_attempts
             try:
-                response = await self._send_single_request(
+                outcome, first, second = await self._send_and_stream_attempt(
                     http_method,
                     url,
                     params=params,
                     timeout=timeout,
                     headers=headers,
+                    policy=policy,
+                    method_retryable=method_retryable,
+                    has_next_attempt=has_next_attempt,
+                    attempt=attempt,
+                    remaining_budget=remaining_budget,
                 )
             except httpx.TimeoutException as exc:
                 if method_retryable and has_next_attempt:
@@ -324,32 +495,25 @@ class SharedHttpClient:
                     provider_name=self.provider_name,
                 ) from exc
 
-            if policy.is_status_retryable(response.status_code) and method_retryable and has_next_attempt:
-                retry_after: Optional[float] = None
-                raw_retry_after = response.headers.get("Retry-After")
-                if raw_retry_after is not None:
-                    retry_after = parse_retry_after(raw_retry_after, now=self._now_fn())
-                delay = compute_backoff_delay(
-                    attempt,
-                    policy,
-                    remaining_budget_seconds=remaining_budget,
-                    retry_after_seconds=retry_after,
-                    jitter_rng=self._jitter_rng,
+            if outcome == "retry":
+                delay = float(first)
+                retry_status = int(second)
+                remaining_budget -= delay
+                logger.warning(
+                    "Retrying %s after HTTP %s | attempt=%s/%s delay_s=%.3f",
+                    self.provider_name,
+                    retry_status,
+                    attempt + 1,
+                    policy.max_attempts,
+                    delay,
                 )
-                if delay is not None:
-                    remaining_budget -= delay
-                    logger.warning(
-                        "Retrying %s after HTTP %s | attempt=%s/%s delay_s=%.3f",
-                        self.provider_name,
-                        response.status_code,
-                        attempt + 1,
-                        policy.max_attempts,
-                        delay,
-                    )
-                    await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
-                    continue
+                await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
+                continue
 
-            payload = self.handle_response(response)
+            payload = self._validate_and_decode_json_bytes(
+                first,
+                content_type=second,
+            )
             retrieved_at = self._now_fn()
             if retrieved_at.tzinfo is None or retrieved_at.utcoffset() is None:
                 retrieved_at = retrieved_at.replace(tzinfo=timezone.utc)
@@ -434,8 +598,13 @@ class SharedHttpClient:
         )
         return result.payload
 
-    def handle_response(self, response: httpx.Response) -> Dict[str, Any]:
-        """Translate HTTP error statuses and validate JSON object payloads."""
+    def handle_response(
+        self,
+        response: httpx.Response,
+        *,
+        raw_body: Optional[bytes] = None,
+    ) -> Dict[str, Any]:
+        """Translate HTTP error statuses and validate Content-Type, size, and JSON object payloads."""
         status_code = response.status_code
 
         if status_code in (401, 403):
@@ -460,35 +629,34 @@ class SharedHttpClient:
                 details={"status_code": status_code},
             )
 
+        content_type = response.headers.get("content-type")
         if status_code >= 400:
-            reason = extract_error_reason(response, json_keys=self._error_reason_keys)
+            body_bytes = raw_body if raw_body is not None else response.content[: self._max_response_bytes]
+            reason = extract_error_reason_from_bytes(
+                body_bytes,
+                status_code=status_code,
+                content_type=content_type,
+                json_keys=self._error_reason_keys,
+            )
             raise DataExtractionError(
                 message=f"{self.provider_name} API request failed (HTTP {status_code}): {reason}",
                 provider_name=self.provider_name,
                 details={"status_code": status_code, "reason": reason},
             )
 
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise DataExtractionError(
-                message=f"{self.provider_name} returned invalid JSON.",
+        validate_json_content_type(content_type, provider_name=self.provider_name)
+        body_bytes = raw_body if raw_body is not None else response.content
+        if len(body_bytes) > self._max_response_bytes:
+            raise ResponseSizeLimitError(
+                message=(
+                    f"{self.provider_name} response exceeded maximum allowed size of "
+                    f"{self._max_response_bytes} bytes."
+                ),
                 provider_name=self.provider_name,
-            ) from exc
-
-        if not isinstance(payload, dict):
-            raise DataExtractionError(
-                message=f"{self.provider_name} response JSON must be an object.",
-                provider_name=self.provider_name,
+                max_bytes=self._max_response_bytes,
+                observed_bytes=len(body_bytes),
             )
-
-        if self._api_error_extractor is not None:
-            api_error = self._api_error_extractor(payload)
-            if api_error is not None:
-                raise DataExtractionError(
-                    message=f"{self.provider_name} returned an API error: {api_error}",
-                    provider_name=self.provider_name,
-                    details={"reason": api_error},
-                )
-
-        return payload
+        return self._validate_and_decode_json_bytes(
+            body_bytes,
+            content_type=content_type,
+        )
