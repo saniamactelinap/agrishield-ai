@@ -176,3 +176,21 @@ Transient upstream transport and server failures are handled centrally in `Share
 - **Maximum Attempts & Cumulative Budget:** Retries stop once `HTTP_RETRY_MAX_ATTEMPTS` (`3` total attempts) is reached or when the next sleep would exceed remaining `HTTP_RETRY_MAX_TOTAL_SECONDS` (`10.0`s).
 - **`Retry-After` Semantics:** `parse_retry_after` parses both numeric seconds and RFC 7231 HTTP-date headers (UTC-normalized; past dates clamp to `0.0`s; malformed values safely return `None`). If an upstream `Retry-After` delay exceeds either `HTTP_RETRY_BACKOFF_MAX_SECONDS` or the remaining cumulative budget, retries abort immediately so requests never stall, preserving `retry_after_seconds` on `ProviderRateLimitError`.
 - **Provider Error Preservation:** Exhausted retries raise provider-attributed `ProviderTimeoutError` (subclass of `ProviderConnectionError`), `ProviderConnectionError`, `ProviderRateLimitError`, `ProviderAuthenticationError`, or `DataExtractionError` mapped by centralized API error handlers without exposing credentials or raw upstream payloads.
+
+---
+
+## 8. Bounded Provider Response Caching & Cache-Hit Provenance
+
+Successful idempotent upstream provider responses (`GET` / `HEAD`) are cached in-process using `BoundedResponseCache` and `ProviderCacheRegistry` (`backend/app/ingestion/response_cache.py`) integrated into `SharedHttpClient` (`backend/app/ingestion/http_client.py`) and FastAPI lifespan (`backend/app/core/http_pool.py`):
+
+- **Provider Isolation & Cache Registry:** `ProviderCacheRegistry` allocates an independent bounded cache per provider (`open_meteo_forecast`, `open_meteo_era5`, `soilgrids`). Responses are deep-copied on write and read, and canonical cache keys (`build_provider_cache_key`) isolate requests by provider namespace, HTTP method, endpoint URL, coordinates, date ranges, granularity, dataset, variables, depth intervals, and statistical layers while stripping sensitive query names and ignoring request headers.
+- **Provider-Specific TTL Settings:**
+  - `WEATHER_FORECAST_CACHE_TTL_SECONDS` (`900.0`s / 15 minutes default for Open-Meteo Forecast)
+  - `ERA5_CACHE_TTL_SECONDS` (`3600.0`s / 1 hour default for Open-Meteo ERA5 Archive)
+  - `SOILGRIDS_CACHE_TTL_SECONDS` (`86400.0`s / 24 hours default for static modelled ISRIC SoilGrids v2.0 profiles)
+- **Disabling Caching:** Setting a provider's TTL to `0` (`0.0`), passing `use_cache=False` (used by `verify_access()` health probes), or invoking non-idempotent HTTP methods bypasses cache lookup and storage.
+- **Bounded LRU & Monotonic Expiration:** Each provider cache enforces `PROVIDER_CACHE_MAX_ENTRIES` (`256` default) with LRU eviction (`collections.OrderedDict`), purges expired entries using a monotonic clock (`time.monotonic`), and clears on FastAPI lifespan shutdown.
+- **Single-Flight Concurrency:** Concurrent identical cache misses coalesce onto a single upstream request so duplicate API bursts are avoided, while partial waiter cancellation preserves active followers and upstream exceptions/cancellations leave zero stuck pending entries.
+- **Failure Safety:** Connection errors, timeouts, HTTP error statuses (`4xx`/`5xx`), malformed JSON, non-object JSON, and provider error payloads are never cached; existing bounded retries still execute on cache misses and only validated successes enter cache.
+- **Cache-Hit Provenance & Freshness Integrity:** Cache hits preserve the original upstream `retrieved_at` UTC timestamp (and original `source_name`, `source_type`, `spatial_resolution_m`, and `confidence_score`) without overwriting `retrieved_at` with cache-hit access time. When exposed on `IngestionResult.cache_metadata`, `retrieved_at` (upstream fetch time), `accessed_at` (cache read time), `cache_age_seconds`, and `from_cache` are kept distinct. Data freshness (`assess_source_metadata_quality`) evaluates age against the original upstream `retrieved_at`, and neither SoilGrids (`MODELLED`) nor ERA5 (`REANALYSIS`) cached payloads are reclassified as live field observations.
+- **Known Limitations:** `BoundedResponseCache` is strictly an **in-process, per-worker** memory cache. It does **not** share cached entries or provide invalidation consistency across multiple Gunicorn/Uvicorn worker processes, containers, or distributed hosts.
