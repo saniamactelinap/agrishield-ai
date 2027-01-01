@@ -1,18 +1,23 @@
 """Soil intelligence API routes for AgriShield AI."""
 
-from typing import Annotated
+from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, Query, status
+import httpx
 
 from app.api.schemas.soil import SoilProfileQuery
+from app.core.http_pool import get_shared_http_client
+from app.ingestion.providers.soil import SoilGridsProvider
 from app.schemas.soil import ModelledSoilProfile
 from app.services.soil_service import SoilService
 
 router = APIRouter(prefix="/soil", tags=["Soil"])
 
 
-def get_soil_service() -> SoilService:
-    """FastAPI dependency providing the application SoilService."""
-    return SoilService()
+def get_soil_service(
+    http_client: Annotated[Optional[httpx.AsyncClient], Depends(get_shared_http_client)] = None,
+) -> SoilService:
+    """FastAPI dependency providing SoilService wired to the shared HTTP client pool."""
+    return SoilService(provider=SoilGridsProvider(client=http_client))
 
 
 @router.get(
