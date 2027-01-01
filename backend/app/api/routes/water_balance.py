@@ -3,16 +3,20 @@
 from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 
+from app.api.routes.weather import get_weather_service
 from app.api.schemas.water_balance import WaterBalanceQuery
 from app.schemas.water_balance import PeriodWaterBalance
 from app.services.water_balance_service import WaterBalanceService
+from app.services.weather_service import WeatherService
 
 router = APIRouter(prefix="/water-balance", tags=["Water Balance"])
 
 
-def get_water_balance_service() -> WaterBalanceService:
-    """FastAPI dependency providing the application WaterBalanceService."""
-    return WaterBalanceService()
+def get_water_balance_service(
+    weather_service: Annotated[WeatherService, Depends(get_weather_service)],
+) -> WaterBalanceService:
+    """FastAPI dependency providing WaterBalanceService backed by pooled WeatherService."""
+    return WaterBalanceService(weather_service=weather_service)
 
 
 @router.get(
