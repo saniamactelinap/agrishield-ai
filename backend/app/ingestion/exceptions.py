@@ -56,6 +56,27 @@ class DataExtractionError(IngestionError):
     """Raised when raw data retrieval succeeds but payload extraction or parsing fails."""
 
 
+class ResponseSizeLimitError(DataExtractionError):
+    """Raised when an upstream response exceeds the configured HTTP_MAX_RESPONSE_BYTES limit."""
+
+    def __init__(
+        self,
+        message: str,
+        provider_name: Optional[str] = None,
+        max_bytes: Optional[int] = None,
+        observed_bytes: Optional[int] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        merged_details = dict(details or {})
+        if max_bytes is not None:
+            merged_details.setdefault("max_bytes", max_bytes)
+        if observed_bytes is not None:
+            merged_details.setdefault("observed_bytes", observed_bytes)
+        super().__init__(message, provider_name=provider_name, details=merged_details)
+        self.max_bytes = max_bytes
+        self.observed_bytes = observed_bytes
+
+
 class SchemaNormalizationError(IngestionError):
     """Raised when raw extracted data cannot be normalized or validated into the target Pydantic schema."""
 
