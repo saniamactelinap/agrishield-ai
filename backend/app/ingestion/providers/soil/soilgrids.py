@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from enum import Enum
 import math
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from types import TracebackType
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Type
 import httpx
 from pydantic import ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -18,12 +19,9 @@ from app.ingestion.base import (
 from app.ingestion.exceptions import (
     DataExtractionError,
     IngestionError,
-    ProviderAuthenticationError,
-    ProviderConnectionError,
-    ProviderRateLimitError,
-    ProviderTimeoutError,
     SchemaNormalizationError,
 )
+from app.ingestion.http_client import SharedHttpClient
 from app.schemas.common import DataSourceMetadata, DataSourceType, GeoCoordinate
 from app.schemas.soil import (
     ModelledSoilProfile,
@@ -231,6 +229,43 @@ class SoilGridsProvider(
         self._client = client
         self._transport = transport
         self._settings = app_settings or settings
+        self._http = SharedHttpClient(
+            provider_name=self.provider_name,
+            connect_timeout_seconds=self._settings.SOILGRIDS_CONNECT_TIMEOUT_SECONDS,
+            read_timeout_seconds=self._settings.SOILGRIDS_READ_TIMEOUT_SECONDS,
+            user_agent=self._settings.SOILGRIDS_USER_AGENT,
+            client=client,
+            transport=transport,
+            app_settings=self._settings,
+            api_error_extractor=self._extract_api_error_reason,
+            rate_limit_message=(
+                "ISRIC SoilGrids API rate limit exceeded "
+                "(HTTP 429; Fair Use limit is 5 calls/minute)."
+            ),
+            error_reason_keys=("detail", "message"),
+        )
+
+    @staticmethod
+    def _extract_api_error_reason(payload: Dict[str, Any]) -> Optional[str]:
+        if "detail" in payload and "properties" not in payload and "layers" not in payload:
+            return str(payload.get("detail") or "Unspecified API error")
+        return None
+
+    async def __aenter__(self) -> "SoilGridsProvider":
+        await self._http.__aenter__()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        await self._http.__aexit__(exc_type, exc, tb)
+
+    async def aclose(self) -> None:
+        """Close any HTTP client owned by this provider without closing caller-injected clients."""
+        await self._http.aclose()
 
     @property
     def provider_name(self) -> str:
@@ -244,29 +279,6 @@ class SoilGridsProvider(
     def default_spatial_resolution_m(self) -> Optional[float]:
         return SOILGRIDS_SPATIAL_RESOLUTION_M
 
-    def _build_timeout(self) -> httpx.Timeout:
-        return httpx.Timeout(
-            connect=self._settings.SOILGRIDS_CONNECT_TIMEOUT_SECONDS,
-            read=self._settings.SOILGRIDS_READ_TIMEOUT_SECONDS,
-            write=self._settings.SOILGRIDS_READ_TIMEOUT_SECONDS,
-            pool=self._settings.SOILGRIDS_CONNECT_TIMEOUT_SECONDS,
-        )
-
-    def _build_headers(self) -> Dict[str, str]:
-        return {
-            "User-Agent": self._settings.SOILGRIDS_USER_AGENT,
-            "Accept": "application/json",
-        }
-
-    def _create_managed_client(self) -> httpx.AsyncClient:
-        client_kwargs: Dict[str, Any] = {
-            "timeout": self._build_timeout(),
-            "headers": self._build_headers(),
-        }
-        if self._transport is not None:
-            client_kwargs["transport"] = self._transport
-        return httpx.AsyncClient(**client_kwargs)
-
     async def _get_json(
         self,
         endpoint_path: str,
@@ -274,104 +286,7 @@ class SoilGridsProvider(
     ) -> Dict[str, Any]:
         """Execute an HTTP GET request against the configured ISRIC SoilGrids API."""
         url = f"{self._settings.SOILGRIDS_API_URL.rstrip('/')}/{endpoint_path.lstrip('/')}"
-        try:
-            if self._client is not None:
-                response = await self._client.get(
-                    url,
-                    params=query_params,
-                    timeout=self._build_timeout(),
-                    headers=self._build_headers(),
-                )
-            else:
-                async with self._create_managed_client() as client:
-                    response = await client.get(url, params=query_params)
-        except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError(
-                message=f"Request to ISRIC SoilGrids API timed out: {exc}",
-                provider_name=self.provider_name,
-            ) from exc
-        except httpx.RequestError as exc:
-            raise ProviderConnectionError(
-                message=f"Network failure while contacting ISRIC SoilGrids API: {exc}",
-                provider_name=self.provider_name,
-            ) from exc
-
-        return self._handle_response(response)
-
-    def _handle_response(self, response: httpx.Response) -> Dict[str, Any]:
-        status_code = response.status_code
-
-        if status_code in (401, 403):
-            raise ProviderAuthenticationError(
-                message=f"Authentication or authorization failed (HTTP {status_code}).",
-                provider_name=self.provider_name,
-                details={"status_code": status_code},
-            )
-
-        if status_code == 429:
-            retry_after = self._parse_retry_after(response.headers.get("Retry-After"))
-            raise ProviderRateLimitError(
-                message="ISRIC SoilGrids API rate limit exceeded (HTTP 429; Fair Use limit is 5 calls/minute).",
-                provider_name=self.provider_name,
-                retry_after_seconds=retry_after,
-                details={"status_code": status_code},
-            )
-
-        if status_code >= 400:
-            reason = self._extract_error_reason(response)
-            raise DataExtractionError(
-                message=f"ISRIC SoilGrids API request failed (HTTP {status_code}): {reason}",
-                provider_name=self.provider_name,
-                details={"status_code": status_code, "reason": reason},
-            )
-
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise DataExtractionError(
-                message="ISRIC SoilGrids API returned invalid JSON.",
-                provider_name=self.provider_name,
-            ) from exc
-
-        if not isinstance(payload, dict):
-            raise DataExtractionError(
-                message="ISRIC SoilGrids response JSON must be an object.",
-                provider_name=self.provider_name,
-            )
-
-        if "detail" in payload and "properties" not in payload and "layers" not in payload:
-            reason = str(payload.get("detail") or "Unspecified API error")
-            raise DataExtractionError(
-                message=f"ISRIC SoilGrids API returned an error payload: {reason}",
-                provider_name=self.provider_name,
-                details={"reason": reason},
-            )
-
-        return payload
-
-    @staticmethod
-    def _parse_retry_after(header_value: Optional[str]) -> Optional[float]:
-        if not header_value:
-            return None
-        try:
-            seconds = float(header_value.strip())
-            return seconds if seconds >= 0.0 else None
-        except ValueError:
-            return None
-
-    @staticmethod
-    def _extract_error_reason(response: httpx.Response) -> str:
-        try:
-            payload = response.json()
-            if isinstance(payload, dict):
-                if payload.get("detail") is not None:
-                    return str(payload["detail"])
-                if payload.get("message") is not None:
-                    return str(payload["message"])
-        except ValueError:
-            pass
-        text = response.text.strip()
-        return text if text else f"HTTP {response.status_code}"
+        return await self._http.get_json(url, params=query_params)
 
     async def verify_access(self) -> ProviderStatus:
         """Verify ISRIC SoilGrids API reachability using the lightweight /properties/layers endpoint."""
