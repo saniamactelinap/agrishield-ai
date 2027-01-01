@@ -194,3 +194,24 @@ Successful idempotent upstream provider responses (`GET` / `HEAD`) are cached in
 - **Failure Safety:** Connection errors, timeouts, HTTP error statuses (`4xx`/`5xx`), malformed JSON, non-object JSON, and provider error payloads are never cached; existing bounded retries still execute on cache misses and only validated successes enter cache.
 - **Cache-Hit Provenance & Freshness Integrity:** Cache hits preserve the original upstream `retrieved_at` UTC timestamp (and original `source_name`, `source_type`, `spatial_resolution_m`, and `confidence_score`) without overwriting `retrieved_at` with cache-hit access time. When exposed on `IngestionResult.cache_metadata`, `retrieved_at` (upstream fetch time), `accessed_at` (cache read time), `cache_age_seconds`, and `from_cache` are kept distinct. Data freshness (`assess_source_metadata_quality`) evaluates age against the original upstream `retrieved_at`, and neither SoilGrids (`MODELLED`) nor ERA5 (`REANALYSIS`) cached payloads are reclassified as live field observations.
 - **Known Limitations:** `BoundedResponseCache` is strictly an **in-process, per-worker** memory cache. It does **not** share cached entries or provide invalidation consistency across multiple Gunicorn/Uvicorn worker processes, containers, or distributed hosts.
+
+---
+
+## 9. Upstream Response Safety & Resource Protection
+
+`SharedHttpClient` (`backend/app/ingestion/http_client.py`) and `response_safety.py` (`backend/app/ingestion/response_safety.py`) protect application memory and parsers when consuming upstream provider responses via streaming (`client.stream`):
+
+- **Streaming Response-Size Limit (`HTTP_MAX_RESPONSE_BYTES`):**
+  - Default maximum payload size is `10485760` bytes (10 MiB; configurable from 1 KiB to 100 MiB).
+  - Declared `Content-Length` headers exceeding `HTTP_MAX_RESPONSE_BYTES` abort immediately before reading any body bytes.
+  - Missing, blank, conflicting, or malformed `Content-Length` headers are safely ignored with a warning rather than causing unhandled parser crashes; actual streamed chunks are strictly accounted byte-by-byte via `aiter_bytes()`.
+  - Exceeding `HTTP_MAX_RESPONSE_BYTES` raises `ResponseSizeLimitError` (a `DataExtractionError` subclass translated to sanitized HTTP `502 UPSTREAM_BAD_RESPONSE` without exposing raw response bodies or payloads) and immediately closes the HTTP stream.
+- **Content-Type Validation:**
+  - Successful (`2xx`/`3xx`) responses with a `Content-Type` header must advertise a JSON media type (`application/json`, `text/json`, or `application/<subtype>+json` such as `application/geo+json`), ignoring harmless charset parameters such as `; charset=utf-8`.
+  - Unexpected `text/html`, `text/plain`, `application/octet-stream`, `application/xml`, or blank/malformed media types raise `DataExtractionError` before body consumption.
+- **Safe JSON & Structure Guards:**
+  - Enforces bounded nesting depth (`DEFAULT_MAX_JSON_NESTING_DEPTH = 64`), rejects non-standard `NaN`/`Infinity`/`-Infinity` JSON constants, catches malformed UTF-8 / JSON / `RecursionError` failures as `DataExtractionError`, and requires a top-level JSON object (`dict`).
+- **Retry & Cache Interaction:**
+  - Retryable upstream HTTP statuses (`429`, `500`, `502`, `503`, `504` — including HTML `502`/`503` gateway error pages) are evaluated from headers before successful-response Content-Type/JSON checks, closing the stream prior to backoff sleep.
+  - Permanent failures (`ResponseSizeLimitError`, invalid `Content-Type`, malformed JSON, non-object JSON) are neither retried unnecessarily nor stored in `BoundedResponseCache`.
+- **Known Limitations:** Stream-byte accounting protects per-request memory after transport decompression. Content-encoding compression bombs are guarded by keeping `HTTP_MAX_RESPONSE_BYTES` bounded per request; malformed or missing `Content-Length` headers rely on streamed chunk limits rather than rejecting responses upfront.
