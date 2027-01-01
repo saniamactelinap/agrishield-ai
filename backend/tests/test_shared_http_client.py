@@ -253,8 +253,8 @@ def test_provider_async_context_manager_reuses_and_closes_owned_client() -> None
 
     async def _run() -> None:
         async with OpenMeteoForecastProvider(transport=transport, app_settings=_custom_settings()) as provider:
-            await provider.fetch_raw(OpenMeteoForecastParameters(location=loc))
-            await provider.fetch_raw(OpenMeteoForecastParameters(location=loc))
+            await provider.fetch_raw(OpenMeteoForecastParameters(location=loc, forecast_days=7))
+            await provider.fetch_raw(OpenMeteoForecastParameters(location=loc, forecast_days=3))
             assert transport.closed is False
             assert len(transport.requests) == 2
 
