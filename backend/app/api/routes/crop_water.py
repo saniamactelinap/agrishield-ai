@@ -4,16 +4,22 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
+from app.api.routes.water_balance import get_water_balance_service
 from app.api.schemas.crop_water import CropWaterQuery
 from app.schemas.crop_coefficient import PeriodCropWaterSummary
 from app.services.crop_water_service import CropWaterService
+from app.services.water_balance_service import WaterBalanceService
 
 router = APIRouter(prefix="/crop-water", tags=["Crop Water"])
 
 
-def get_crop_water_service() -> CropWaterService:
-    """FastAPI dependency providing the application CropWaterService."""
-    return CropWaterService()
+def get_crop_water_service(
+    water_balance_service: Annotated[
+        WaterBalanceService, Depends(get_water_balance_service)
+    ],
+) -> CropWaterService:
+    """FastAPI dependency providing CropWaterService backed by pooled WaterBalanceService."""
+    return CropWaterService(water_balance_service=water_balance_service)
 
 
 @router.get(
