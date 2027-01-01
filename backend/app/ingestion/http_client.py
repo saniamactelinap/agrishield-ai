@@ -14,6 +14,12 @@ from app.ingestion.exceptions import (
     ProviderRateLimitError,
     ProviderTimeoutError,
 )
+from app.ingestion.response_cache import (
+    BoundedResponseCache,
+    CacheMetadata,
+    CachedJsonResult,
+    build_provider_cache_key,
+)
 from app.ingestion.retry import (
     JitterRngFn,
     NowFn,
@@ -27,6 +33,7 @@ from app.ingestion.retry import (
 
 logger = get_logger("agrishield.http_client")
 ApiErrorExtractor = Callable[[Dict[str, Any]], Optional[str]]
+SAFE_CACHEABLE_METHODS = frozenset({"GET", "HEAD"})
 
 
 def build_http_limits(app_settings: Optional[Settings] = None) -> httpx.Limits:
@@ -138,6 +145,9 @@ class SharedHttpClient:
         sleep_fn: Optional[SleepFn] = None,
         jitter_rng: Optional[JitterRngFn] = None,
         now_fn: Optional[NowFn] = None,
+        response_cache: Optional[BoundedResponseCache] = None,
+        cache_ttl_seconds: float = 0.0,
+        cache_namespace: Optional[str] = None,
     ) -> None:
         self.provider_name = provider_name
         self._connect_timeout_seconds = connect_timeout_seconds
@@ -153,12 +163,25 @@ class SharedHttpClient:
         self._sleep_fn = sleep_fn
         self._jitter_rng = jitter_rng
         self._now_fn: NowFn = now_fn or (lambda: datetime.now(timezone.utc))
+        self._response_cache = response_cache
+        self._cache_ttl_seconds = float(cache_ttl_seconds)
+        self._cache_namespace = (cache_namespace or provider_name).strip()
         self._owned_client: Optional[httpx.AsyncClient] = None
 
     @property
     def retry_policy(self) -> RetryPolicy:
         """Return the active bounded RetryPolicy for this client."""
         return self._retry_policy
+
+    @property
+    def response_cache(self) -> Optional[BoundedResponseCache]:
+        """Return the optional BoundedResponseCache bound to this client."""
+        return self._response_cache
+
+    @property
+    def cache_ttl_seconds(self) -> float:
+        """Return configured response cache TTL in seconds (0 disables caching)."""
+        return self._cache_ttl_seconds
 
     @property
     def is_using_injected_client(self) -> bool:
@@ -230,15 +253,14 @@ class SharedHttpClient:
         async with self._create_pooled_client() as ephemeral_client:
             return await ephemeral_client.request(method, url, params=params)
 
-    async def get_json(
+    async def _execute_json_request_with_retry(
         self,
         url: str,
         *,
-        params: Optional[Any] = None,
-        method: str = "GET",
-    ) -> Dict[str, Any]:
-        """Execute an HTTP request with bounded retry/backoff and decode a JSON object."""
-        http_method = method.strip().upper()
+        params: Optional[Any],
+        http_method: str,
+    ) -> tuple[Dict[str, Any], datetime]:
+        """Execute HTTP request with bounded retry/backoff and return validated JSON + UTC timestamp."""
         timeout = self.build_timeout()
         headers = self.build_headers()
         policy = self._retry_policy
@@ -327,12 +349,90 @@ class SharedHttpClient:
                     await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
                     continue
 
-            return self.handle_response(response)
+            payload = self.handle_response(response)
+            retrieved_at = self._now_fn()
+            if retrieved_at.tzinfo is None or retrieved_at.utcoffset() is None:
+                retrieved_at = retrieved_at.replace(tzinfo=timezone.utc)
+            else:
+                retrieved_at = retrieved_at.astimezone(timezone.utc)
+            return payload, retrieved_at
 
         raise ProviderConnectionError(
             message=f"Exceeded retry budget while contacting {self.provider_name}.",
             provider_name=self.provider_name,
         )
+
+    async def get_json_with_metadata(
+        self,
+        url: str,
+        *,
+        params: Optional[Any] = None,
+        method: str = "GET",
+        use_cache: bool = True,
+    ) -> CachedJsonResult:
+        """Execute HTTP request with optional bounded response caching and return payload + timing metadata."""
+        http_method = method.strip().upper()
+        cache_eligible = (
+            use_cache
+            and self._response_cache is not None
+            and self._cache_ttl_seconds > 0.0
+            and http_method in SAFE_CACHEABLE_METHODS
+        )
+
+        if cache_eligible and self._response_cache is not None:
+            cache_key = build_provider_cache_key(
+                namespace=self._cache_namespace,
+                method=http_method,
+                url=url,
+                params=params,
+            )
+            return await self._response_cache.get_or_fetch(
+                key=cache_key,
+                ttl_seconds=self._cache_ttl_seconds,
+                provider_name=self.provider_name,
+                fetcher=lambda: self._execute_json_request_with_retry(
+                    url,
+                    params=params,
+                    http_method=http_method,
+                ),
+            )
+
+        payload, retrieved_at = await self._execute_json_request_with_retry(
+            url,
+            params=params,
+            http_method=http_method,
+        )
+        return CachedJsonResult(
+            payload=payload,
+            cache_metadata=CacheMetadata(
+                from_cache=False,
+                retrieved_at=retrieved_at,
+                accessed_at=retrieved_at,
+                provider_name=self.provider_name,
+                ttl_seconds=0.0,
+                cache_key=None,
+                cache_age_seconds=0.0,
+                expires_in_seconds=0.0,
+                coalesced=False,
+            ),
+        )
+
+    async def get_json(
+        self,
+        url: str,
+        *,
+        params: Optional[Any] = None,
+        method: str = "GET",
+        use_cache: bool = True,
+    ) -> Dict[str, Any]:
+        """Execute an HTTP request with bounded retry/backoff and optional caching, returning decoded JSON."""
+        result = await self.get_json_with_metadata(
+            url,
+            params=params,
+            method=method,
+            use_cache=use_cache,
+        )
+        return result.payload
 
     def handle_response(self, response: httpx.Response) -> Dict[str, Any]:
         """Translate HTTP error statuses and validate JSON object payloads."""
