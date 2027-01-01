@@ -148,3 +148,17 @@ Request: `GET /api/water-balance?latitude=nan&longitude=79.13&start_date=2024-06
   "detail": "ISRIC SoilGrids data provider request timed out and is temporarily unavailable."
 }
 ```
+
+---
+
+## 6. Shared HTTP Client Lifecycle & Connection Pooling
+
+All external data providers (`OpenMeteoForecastProvider`, `Era5HistoricalWeatherProvider`, and `SoilGridsProvider`) share common asynchronous HTTP communication infrastructure (`backend/app/ingestion/http_client.py` and `backend/app/core/http_pool.py`):
+
+- **FastAPI Lifespan Pool:** On application startup, `app_lifespan` initializes a pooled `httpx.AsyncClient` stored on `app.state.http_client` with `httpx.Limits(max_connections=HTTP_MAX_CONNECTIONS, max_keepalive_connections=HTTP_MAX_KEEPALIVE_CONNECTIONS)` (defaults: `50` max connections, `20` keep-alive connections). On application shutdown, `close_http_pool` awaits `aclose()` and clears `app.state.http_client`.
+- **Dependency Injection Chain:** Route dependencies (`get_weather_service`, `get_soil_service`, `get_water_balance_service`, `get_crop_water_service`, `get_soil_water_service`, `get_irrigation_service`, `get_water_supply_service`) pass `get_shared_http_client(request)` down into providers, reusing the pooled client across concurrent requests without mutating global request state.
+- **Standalone & Test Lifecycles:**
+  - When an external `client` is passed into a provider, `SharedHttpClient` reuses it across calls and never closes it.
+  - When used with `async with Provider(...)`, `SharedHttpClient` allocates one pooled client for the context scope and closes it cleanly on exit.
+  - When invoked standalone without an active context or injected client, a bounded ephemeral client is opened and immediately closed after the request completes so transports are not leaked.
+- **Provider-Specific Timeouts:** Explicit `connect`, `read`, `write`, and `pool` timeouts are applied per request using each provider's configured timeouts (`OPEN_METEO_*_TIMEOUT_SECONDS` or `SOILGRIDS_*_TIMEOUT_SECONDS`).
