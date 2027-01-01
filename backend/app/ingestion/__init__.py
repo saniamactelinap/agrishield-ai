@@ -22,6 +22,14 @@ from app.ingestion.http_client import (
     build_http_timeout,
     create_shared_http_client,
 )
+from app.ingestion.response_cache import (
+    BoundedResponseCache,
+    CacheMetadata,
+    CacheStats,
+    CachedJsonResult,
+    ProviderCacheRegistry,
+    build_provider_cache_key,
+)
 from app.ingestion.retry import (
     RetryPolicy,
     compute_backoff_delay,
@@ -34,11 +42,17 @@ __all__ = [
     "IngestionParameters",
     "IngestionResult",
     "ProviderStatus",
-    # Shared HTTP infrastructure & retry policy
+    # Shared HTTP infrastructure, caching & retry policy
     "SharedHttpClient",
+    "BoundedResponseCache",
+    "ProviderCacheRegistry",
+    "CacheMetadata",
+    "CacheStats",
+    "CachedJsonResult",
     "RetryPolicy",
     "build_http_limits",
     "build_http_timeout",
+    "build_provider_cache_key",
     "compute_backoff_delay",
     "create_shared_http_client",
     "parse_retry_after",
