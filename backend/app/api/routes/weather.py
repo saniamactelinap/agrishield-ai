@@ -1,12 +1,18 @@
 """Weather forecast and historical reanalysis API routes for AgriShield AI."""
 
-from typing import Annotated
+from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, Query, status
+import httpx
 
 from app.api.schemas.weather import (
     HistoricalWeatherQuery,
     WeatherForecastQuery,
     WeatherForecastResponse,
+)
+from app.core.http_pool import get_shared_http_client
+from app.ingestion.providers.weather import (
+    Era5HistoricalWeatherProvider,
+    OpenMeteoForecastProvider,
 )
 from app.schemas.weather import HistoricalWeatherSeries
 from app.services.weather_service import WeatherService
@@ -14,9 +20,14 @@ from app.services.weather_service import WeatherService
 router = APIRouter(prefix="/weather", tags=["Weather"])
 
 
-def get_weather_service() -> WeatherService:
-    """FastAPI dependency providing the application WeatherService."""
-    return WeatherService()
+def get_weather_service(
+    http_client: Annotated[Optional[httpx.AsyncClient], Depends(get_shared_http_client)] = None,
+) -> WeatherService:
+    """FastAPI dependency providing WeatherService wired to the shared HTTP client pool."""
+    return WeatherService(
+        provider=OpenMeteoForecastProvider(client=http_client),
+        historical_provider=Era5HistoricalWeatherProvider(client=http_client),
+    )
 
 
 @router.get(
