@@ -4,16 +4,26 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
+from app.api.routes.crop_water import get_crop_water_service
+from app.api.routes.soil import get_soil_service
 from app.api.schemas.soil_water import SoilWaterBalanceQuery
 from app.schemas.soil_water import PeriodSoilWaterSummary
+from app.services.crop_water_service import CropWaterService
+from app.services.soil_service import SoilService
 from app.services.soil_water_service import SoilWaterService
 
 router = APIRouter(prefix="/soil-water-balance", tags=["Root-Zone Soil Water"])
 
 
-def get_soil_water_service() -> SoilWaterService:
-    """FastAPI dependency providing the application SoilWaterService."""
-    return SoilWaterService()
+def get_soil_water_service(
+    soil_service: Annotated[SoilService, Depends(get_soil_service)],
+    crop_water_service: Annotated[CropWaterService, Depends(get_crop_water_service)],
+) -> SoilWaterService:
+    """FastAPI dependency providing SoilWaterService backed by pooled soil and crop-water services."""
+    return SoilWaterService(
+        soil_service=soil_service,
+        crop_water_service=crop_water_service,
+    )
 
 
 @router.get(
