@@ -4,16 +4,20 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 
+from app.api.routes.irrigation import get_irrigation_service
 from app.api.schemas.water_supply import WaterSupplyAssessmentQuery
 from app.schemas.water_supply import WaterSupplyAssessment
+from app.services.irrigation_service import IrrigationService
 from app.services.water_supply_service import WaterSupplyService
 
 router = APIRouter(prefix="/water-supply-assessment", tags=["Water Supply Constraints"])
 
 
-def get_water_supply_service() -> WaterSupplyService:
-    """FastAPI dependency providing the application WaterSupplyService."""
-    return WaterSupplyService()
+def get_water_supply_service(
+    irrigation_service: Annotated[IrrigationService, Depends(get_irrigation_service)],
+) -> WaterSupplyService:
+    """FastAPI dependency providing WaterSupplyService backed by pooled IrrigationService."""
+    return WaterSupplyService(irrigation_service=irrigation_service)
 
 
 @router.get(
