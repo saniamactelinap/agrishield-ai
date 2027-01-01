@@ -8,6 +8,7 @@ import httpx
 from app.core.config import Settings, settings
 from app.core.request_context import get_logger
 from app.ingestion.http_client import create_shared_http_client
+from app.ingestion.response_cache import ProviderCacheRegistry
 
 
 logger = get_logger("agrishield.http_pool")
@@ -27,6 +28,7 @@ async def init_http_pool(
     cfg = app_settings or settings
     client = create_shared_http_client(app_settings=cfg, transport=transport)
     app.state.http_client = client
+    init_response_cache_registry(app, app_settings=cfg)
     logger.info(
         "Initialized shared HTTP client pool | max_connections=%s max_keepalive=%s",
         cfg.HTTP_MAX_CONNECTIONS,
@@ -35,8 +37,34 @@ async def init_http_pool(
     return client
 
 
+def init_response_cache_registry(
+    app: FastAPI,
+    *,
+    app_settings: Optional[Settings] = None,
+) -> ProviderCacheRegistry:
+    """Initialize and attach a bounded ProviderCacheRegistry onto ``app.state``."""
+    existing: Optional[ProviderCacheRegistry] = getattr(app.state, "response_caches", None)
+    if existing is not None:
+        return existing
+
+    cfg = app_settings or settings
+    registry = ProviderCacheRegistry(app_settings=cfg)
+    app.state.response_caches = registry
+    logger.info(
+        "Initialized bounded provider cache registry | max_entries=%s",
+        cfg.PROVIDER_CACHE_MAX_ENTRIES,
+    )
+    return registry
+
+
 async def close_http_pool(app: FastAPI) -> None:
-    """Safely close and clear the shared pooled ``httpx.AsyncClient`` on ``app.state``."""
+    """Safely close and clear the shared pooled ``httpx.AsyncClient`` and response caches on ``app.state``."""
+    caches: Optional[ProviderCacheRegistry] = getattr(app.state, "response_caches", None)
+    app.state.response_caches = None
+    if caches is not None:
+        await caches.clear_all()
+        logger.info("Cleared shared provider response caches.")
+
     client: Optional[httpx.AsyncClient] = getattr(app.state, "http_client", None)
     app.state.http_client = None
     if client is not None and not client.is_closed:
@@ -60,3 +88,8 @@ def get_shared_http_client(request: Request) -> Optional[httpx.AsyncClient]:
     if client is not None and not client.is_closed:
         return client
     return None
+
+
+def get_shared_response_caches(request: Request) -> Optional[ProviderCacheRegistry]:
+    """FastAPI dependency returning the active lifespan ``ProviderCacheRegistry``, if available."""
+    return getattr(request.app.state, "response_caches", None)
