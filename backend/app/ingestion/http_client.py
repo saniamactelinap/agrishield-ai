@@ -1,10 +1,12 @@
 """Shared asynchronous HTTPX client infrastructure and connection pooling for ingestion providers."""
 
+from datetime import datetime, timezone
 from types import TracebackType
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple, Type
+from typing import Any, Callable, Dict, Optional, Sequence, Type
 import httpx
 
 from app.core.config import Settings, settings
+from app.core.request_context import get_logger
 from app.ingestion.exceptions import (
     DataExtractionError,
     ProviderAuthenticationError,
@@ -12,8 +14,18 @@ from app.ingestion.exceptions import (
     ProviderRateLimitError,
     ProviderTimeoutError,
 )
+from app.ingestion.retry import (
+    JitterRngFn,
+    NowFn,
+    RetryPolicy,
+    SleepFn,
+    compute_backoff_delay,
+    parse_retry_after,
+    sleep_with_policy,
+)
 
 
+logger = get_logger("agrishield.http_client")
 ApiErrorExtractor = Callable[[Dict[str, Any]], Optional[str]]
 
 
@@ -70,15 +82,13 @@ def create_shared_http_client(
     return httpx.AsyncClient(**client_kwargs)
 
 
-def parse_retry_after_seconds(header_value: Optional[str]) -> Optional[float]:
-    """Parse numeric ``Retry-After`` header values into non-negative seconds."""
-    if not header_value:
-        return None
-    try:
-        seconds = float(header_value.strip())
-        return seconds if seconds >= 0.0 else None
-    except ValueError:
-        return None
+def parse_retry_after_seconds(
+    header_value: Optional[str],
+    *,
+    now: Optional[datetime] = None,
+) -> Optional[float]:
+    """Parse numeric or HTTP-date ``Retry-After`` header values into non-negative seconds."""
+    return parse_retry_after(header_value, now=now)
 
 
 def extract_error_reason(
@@ -86,18 +96,18 @@ def extract_error_reason(
     *,
     json_keys: Sequence[str] = ("reason", "detail", "message"),
 ) -> str:
-    """Extract a concise error message from an upstream HTTP error response."""
+    """Extract a concise sanitized error message from an upstream HTTP error response."""
     try:
         payload = response.json()
         if isinstance(payload, dict):
             for key in json_keys:
                 value = payload.get(key)
                 if value is not None and str(value).strip():
-                    return str(value)
+                    return str(value)[:256]
     except ValueError:
         pass
     text = response.text.strip()
-    return text if text else f"HTTP {response.status_code}"
+    return text[:256] if text else f"HTTP {response.status_code}"
 
 
 class SharedHttpClient:
@@ -124,6 +134,10 @@ class SharedHttpClient:
         api_error_extractor: Optional[ApiErrorExtractor] = None,
         rate_limit_message: Optional[str] = None,
         error_reason_keys: Sequence[str] = ("reason", "detail", "message"),
+        retry_policy: Optional[RetryPolicy] = None,
+        sleep_fn: Optional[SleepFn] = None,
+        jitter_rng: Optional[JitterRngFn] = None,
+        now_fn: Optional[NowFn] = None,
     ) -> None:
         self.provider_name = provider_name
         self._connect_timeout_seconds = connect_timeout_seconds
@@ -135,7 +149,16 @@ class SharedHttpClient:
         self._api_error_extractor = api_error_extractor
         self._rate_limit_message = rate_limit_message
         self._error_reason_keys = tuple(error_reason_keys)
+        self._retry_policy = retry_policy or RetryPolicy.from_settings(self._settings)
+        self._sleep_fn = sleep_fn
+        self._jitter_rng = jitter_rng
+        self._now_fn: NowFn = now_fn or (lambda: datetime.now(timezone.utc))
         self._owned_client: Optional[httpx.AsyncClient] = None
+
+    @property
+    def retry_policy(self) -> RetryPolicy:
+        """Return the active bounded RetryPolicy for this client."""
+        return self._retry_policy
 
     @property
     def is_using_injected_client(self) -> bool:
@@ -186,40 +209,130 @@ class SharedHttpClient:
             await self._owned_client.aclose()
         self._owned_client = None
 
+    async def _send_single_request(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Optional[Any],
+        timeout: httpx.Timeout,
+        headers: Dict[str, str],
+    ) -> httpx.Response:
+        active_client = self._injected_client or self._owned_client
+        if active_client is not None and not active_client.is_closed:
+            return await active_client.request(
+                method,
+                url,
+                params=params,
+                timeout=timeout,
+                headers=headers,
+            )
+        async with self._create_pooled_client() as ephemeral_client:
+            return await ephemeral_client.request(method, url, params=params)
+
     async def get_json(
         self,
         url: str,
         *,
         params: Optional[Any] = None,
+        method: str = "GET",
     ) -> Dict[str, Any]:
-        """Execute an HTTP GET request and decode a validated JSON object response."""
+        """Execute an HTTP request with bounded retry/backoff and decode a JSON object."""
+        http_method = method.strip().upper()
         timeout = self.build_timeout()
         headers = self.build_headers()
+        policy = self._retry_policy
+        method_retryable = policy.is_method_retryable(http_method)
+        remaining_budget = policy.max_total_seconds
 
-        try:
-            active_client = self._injected_client or self._owned_client
-            if active_client is not None and not active_client.is_closed:
-                response = await active_client.get(
+        for attempt in range(policy.max_attempts):
+            has_next_attempt = (attempt + 1) < policy.max_attempts
+            try:
+                response = await self._send_single_request(
+                    http_method,
                     url,
                     params=params,
                     timeout=timeout,
                     headers=headers,
                 )
-            else:
-                async with self._create_pooled_client() as ephemeral_client:
-                    response = await ephemeral_client.get(url, params=params)
-        except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError(
-                message=f"Request to {self.provider_name} timed out: {exc}",
-                provider_name=self.provider_name,
-            ) from exc
-        except httpx.RequestError as exc:
-            raise ProviderConnectionError(
-                message=f"Network failure while contacting {self.provider_name}: {exc}",
-                provider_name=self.provider_name,
-            ) from exc
+            except httpx.TimeoutException as exc:
+                if method_retryable and has_next_attempt:
+                    delay = compute_backoff_delay(
+                        attempt,
+                        policy,
+                        remaining_budget_seconds=remaining_budget,
+                        jitter_rng=self._jitter_rng,
+                    )
+                    if delay is not None:
+                        remaining_budget -= delay
+                        logger.warning(
+                            "Retrying %s after timeout | attempt=%s/%s delay_s=%.3f",
+                            self.provider_name,
+                            attempt + 1,
+                            policy.max_attempts,
+                            delay,
+                        )
+                        await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
+                        continue
+                raise ProviderTimeoutError(
+                    message=f"Request to {self.provider_name} timed out: {exc}",
+                    provider_name=self.provider_name,
+                ) from exc
+            except httpx.RequestError as exc:
+                if method_retryable and has_next_attempt:
+                    delay = compute_backoff_delay(
+                        attempt,
+                        policy,
+                        remaining_budget_seconds=remaining_budget,
+                        jitter_rng=self._jitter_rng,
+                    )
+                    if delay is not None:
+                        remaining_budget -= delay
+                        logger.warning(
+                            "Retrying %s after connection error | attempt=%s/%s delay_s=%.3f",
+                            self.provider_name,
+                            attempt + 1,
+                            policy.max_attempts,
+                            delay,
+                        )
+                        await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
+                        continue
+                raise ProviderConnectionError(
+                    message=f"Network failure while contacting {self.provider_name}: {exc}",
+                    provider_name=self.provider_name,
+                ) from exc
 
-        return self.handle_response(response)
+            if policy.is_status_retryable(response.status_code) and method_retryable and has_next_attempt:
+                retry_after: Optional[float] = None
+                raw_retry_after = response.headers.get("Retry-After")
+                if raw_retry_after is not None:
+                    retry_after = parse_retry_after(raw_retry_after, now=self._now_fn())
+                delay = compute_backoff_delay(
+                    attempt,
+                    policy,
+                    remaining_budget_seconds=remaining_budget,
+                    retry_after_seconds=retry_after,
+                    jitter_rng=self._jitter_rng,
+                )
+                if delay is not None:
+                    remaining_budget -= delay
+                    logger.warning(
+                        "Retrying %s after HTTP %s | attempt=%s/%s delay_s=%.3f",
+                        self.provider_name,
+                        response.status_code,
+                        attempt + 1,
+                        policy.max_attempts,
+                        delay,
+                    )
+                    await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
+                    continue
+
+            return self.handle_response(response)
+
+        raise ProviderConnectionError(
+            message=f"Exceeded retry budget while contacting {self.provider_name}.",
+            provider_name=self.provider_name,
+        )
 
     def handle_response(self, response: httpx.Response) -> Dict[str, Any]:
         """Translate HTTP error statuses and validate JSON object payloads."""
@@ -233,7 +346,10 @@ class SharedHttpClient:
             )
 
         if status_code == 429:
-            retry_after = parse_retry_after_seconds(response.headers.get("Retry-After"))
+            retry_after = parse_retry_after(
+                response.headers.get("Retry-After"),
+                now=self._now_fn(),
+            )
             msg = self._rate_limit_message or (
                 f"{self.provider_name} rate limit exceeded (HTTP 429)."
             )
