@@ -14,6 +14,8 @@ from app.ingestion.base import (
     BaseIngestionProvider,
     IngestionParameters,
     ProviderStatus,
+    record_fetch_cache_metadata,
+    resolve_normalization_retrieved_at,
 )
 from app.ingestion.exceptions import (
     DataExtractionError,
@@ -22,6 +24,8 @@ from app.ingestion.exceptions import (
 )
 from app.ingestion.http_client import SharedHttpClient
 from app.ingestion.providers.weather.open_meteo import OpenMeteoForecastProvider
+from app.ingestion.response_cache import BoundedResponseCache, ProviderCacheRegistry
+from app.ingestion.retry import NowFn
 from app.schemas.common import DataSourceMetadata, DataSourceType
 from app.schemas.location import LocationReference
 from app.schemas.weather import HistoricalWeatherPoint, HistoricalWeatherSeries
@@ -160,10 +164,23 @@ class Era5HistoricalWeatherProvider(
         client: Optional[httpx.AsyncClient] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         app_settings: Optional[Settings] = None,
+        response_cache: Optional[BoundedResponseCache] = None,
+        cache_ttl_seconds: Optional[float] = None,
+        now_fn: Optional[NowFn] = None,
     ) -> None:
         self._client = client
         self._transport = transport
         self._settings = app_settings or settings
+        self._cache = (
+            response_cache
+            if response_cache is not None
+            else BoundedResponseCache(max_entries=self._settings.PROVIDER_CACHE_MAX_ENTRIES)
+        )
+        ttl_seconds = (
+            self._settings.ERA5_CACHE_TTL_SECONDS
+            if cache_ttl_seconds is None
+            else cache_ttl_seconds
+        )
         self._http = SharedHttpClient(
             provider_name=self.provider_name,
             connect_timeout_seconds=self._settings.OPEN_METEO_CONNECT_TIMEOUT_SECONDS,
@@ -175,7 +192,16 @@ class Era5HistoricalWeatherProvider(
             api_error_extractor=self._extract_api_error_reason,
             rate_limit_message="Open-Meteo Archive API rate limit exceeded (HTTP 429).",
             error_reason_keys=("reason",),
+            now_fn=now_fn,
+            response_cache=self._cache,
+            cache_ttl_seconds=ttl_seconds,
+            cache_namespace=ProviderCacheRegistry.ERA5_SCOPE,
         )
+
+    @property
+    def response_cache(self) -> BoundedResponseCache:
+        """Return the bounded response cache bound to this provider."""
+        return self._cache
 
     @staticmethod
     def _extract_api_error_reason(payload: Dict[str, Any]) -> Optional[str]:
@@ -211,12 +237,20 @@ class Era5HistoricalWeatherProvider(
     def default_spatial_resolution_m(self) -> Optional[float]:
         return ERA5_SPATIAL_RESOLUTION_M
 
-    async def _get_json(self, query_params: Dict[str, Any]) -> Dict[str, Any]:
+    async def _get_json(
+        self,
+        query_params: Dict[str, Any],
+        *,
+        use_cache: bool = True,
+    ) -> Dict[str, Any]:
         """Execute an HTTP GET request against the Open-Meteo Archive API."""
-        return await self._http.get_json(
+        result = await self._http.get_json_with_metadata(
             self._settings.OPEN_METEO_ARCHIVE_URL,
             params=query_params,
+            use_cache=use_cache,
         )
+        record_fetch_cache_metadata(result.cache_metadata)
+        return result.payload
 
     async def verify_access(self) -> ProviderStatus:
         """Verify Open-Meteo Archive API reachability with a minimal historical probe."""
@@ -233,7 +267,7 @@ class Era5HistoricalWeatherProvider(
         }
 
         try:
-            await self._get_json(probe_params)
+            await self._get_json(probe_params, use_cache=False)
             elapsed_ms = (time.perf_counter() - start) * 1000.0
             return ProviderStatus(
                 provider_name=self.provider_name,
@@ -288,6 +322,8 @@ class Era5HistoricalWeatherProvider(
         self,
         raw_data: Any,
         params: Era5Parameters,
+        *,
+        retrieved_at: Optional[datetime] = None,
     ) -> HistoricalWeatherSeries:
         """Synchronously validate and normalize ERA5 JSON into HistoricalWeatherSeries."""
         if not isinstance(raw_data, dict):
@@ -306,7 +342,7 @@ class Era5HistoricalWeatherProvider(
             )
 
         source_tz = self._extract_source_timezone(raw_data)
-        retrieved_at = datetime.now(timezone.utc)
+        resolved_retrieved_at = resolve_normalization_retrieved_at(retrieved_at)
 
         coords = params.location.coordinates
         coord_tag = (
@@ -324,7 +360,7 @@ class Era5HistoricalWeatherProvider(
         metadata = DataSourceMetadata(
             source_name=self.provider_name,
             source_type=self.source_type,
-            retrieved_at=retrieved_at,
+            retrieved_at=resolved_retrieved_at,
             source_record_id=(
                 f"open-meteo:{params.dataset.value}:{params.granularity.value}:{coord_tag}"
             ),
