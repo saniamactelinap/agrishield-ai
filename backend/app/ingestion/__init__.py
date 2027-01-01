@@ -22,6 +22,11 @@ from app.ingestion.http_client import (
     build_http_timeout,
     create_shared_http_client,
 )
+from app.ingestion.retry import (
+    RetryPolicy,
+    compute_backoff_delay,
+    parse_retry_after,
+)
 
 __all__ = [
     # Base contracts
@@ -29,11 +34,14 @@ __all__ = [
     "IngestionParameters",
     "IngestionResult",
     "ProviderStatus",
-    # Shared HTTP infrastructure
+    # Shared HTTP infrastructure & retry policy
     "SharedHttpClient",
+    "RetryPolicy",
     "build_http_limits",
     "build_http_timeout",
+    "compute_backoff_delay",
     "create_shared_http_client",
+    "parse_retry_after",
     # Exceptions
     "IngestionError",
     "ProviderConnectionError",
