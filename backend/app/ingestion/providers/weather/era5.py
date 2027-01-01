@@ -4,7 +4,8 @@ from datetime import date, datetime, time as dt_time, timedelta, timezone
 from enum import Enum
 import math
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from types import TracebackType
+from typing import Any, Dict, List, Optional, Sequence, Type
 import httpx
 from pydantic import Field, ValidationError, field_validator, model_validator
 
@@ -17,12 +18,9 @@ from app.ingestion.base import (
 from app.ingestion.exceptions import (
     DataExtractionError,
     IngestionError,
-    ProviderAuthenticationError,
-    ProviderConnectionError,
-    ProviderRateLimitError,
-    ProviderTimeoutError,
     SchemaNormalizationError,
 )
+from app.ingestion.http_client import SharedHttpClient
 from app.ingestion.providers.weather.open_meteo import OpenMeteoForecastProvider
 from app.schemas.common import DataSourceMetadata, DataSourceType
 from app.schemas.location import LocationReference
@@ -166,6 +164,40 @@ class Era5HistoricalWeatherProvider(
         self._client = client
         self._transport = transport
         self._settings = app_settings or settings
+        self._http = SharedHttpClient(
+            provider_name=self.provider_name,
+            connect_timeout_seconds=self._settings.OPEN_METEO_CONNECT_TIMEOUT_SECONDS,
+            read_timeout_seconds=self._settings.OPEN_METEO_READ_TIMEOUT_SECONDS,
+            user_agent=self._settings.OPEN_METEO_USER_AGENT,
+            client=client,
+            transport=transport,
+            app_settings=self._settings,
+            api_error_extractor=self._extract_api_error_reason,
+            rate_limit_message="Open-Meteo Archive API rate limit exceeded (HTTP 429).",
+            error_reason_keys=("reason",),
+        )
+
+    @staticmethod
+    def _extract_api_error_reason(payload: Dict[str, Any]) -> Optional[str]:
+        if payload.get("error") is True:
+            return str(payload.get("reason") or "Unspecified API error")
+        return None
+
+    async def __aenter__(self) -> "Era5HistoricalWeatherProvider":
+        await self._http.__aenter__()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc: Optional[BaseException],
+        tb: Optional[TracebackType],
+    ) -> None:
+        await self._http.__aexit__(exc_type, exc, tb)
+
+    async def aclose(self) -> None:
+        """Close any HTTP client owned by this provider without closing caller-injected clients."""
+        await self._http.aclose()
 
     @property
     def provider_name(self) -> str:
@@ -179,127 +211,12 @@ class Era5HistoricalWeatherProvider(
     def default_spatial_resolution_m(self) -> Optional[float]:
         return ERA5_SPATIAL_RESOLUTION_M
 
-    def _build_timeout(self) -> httpx.Timeout:
-        return httpx.Timeout(
-            connect=self._settings.OPEN_METEO_CONNECT_TIMEOUT_SECONDS,
-            read=self._settings.OPEN_METEO_READ_TIMEOUT_SECONDS,
-            write=self._settings.OPEN_METEO_READ_TIMEOUT_SECONDS,
-            pool=self._settings.OPEN_METEO_CONNECT_TIMEOUT_SECONDS,
-        )
-
-    def _build_headers(self) -> Dict[str, str]:
-        return {
-            "User-Agent": self._settings.OPEN_METEO_USER_AGENT,
-            "Accept": "application/json",
-        }
-
-    def _create_managed_client(self) -> httpx.AsyncClient:
-        client_kwargs: Dict[str, Any] = {
-            "timeout": self._build_timeout(),
-            "headers": self._build_headers(),
-        }
-        if self._transport is not None:
-            client_kwargs["transport"] = self._transport
-        return httpx.AsyncClient(**client_kwargs)
-
     async def _get_json(self, query_params: Dict[str, Any]) -> Dict[str, Any]:
         """Execute an HTTP GET request against the Open-Meteo Archive API."""
-        url = self._settings.OPEN_METEO_ARCHIVE_URL
-        try:
-            if self._client is not None:
-                response = await self._client.get(
-                    url,
-                    params=query_params,
-                    timeout=self._build_timeout(),
-                    headers=self._build_headers(),
-                )
-            else:
-                async with self._create_managed_client() as client:
-                    response = await client.get(url, params=query_params)
-        except httpx.TimeoutException as exc:
-            raise ProviderTimeoutError(
-                message=f"Request to Open-Meteo Archive API timed out: {exc}",
-                provider_name=self.provider_name,
-            ) from exc
-        except httpx.RequestError as exc:
-            raise ProviderConnectionError(
-                message=f"Network failure while contacting Open-Meteo Archive API: {exc}",
-                provider_name=self.provider_name,
-            ) from exc
-
-        return self._handle_response(response)
-
-    def _handle_response(self, response: httpx.Response) -> Dict[str, Any]:
-        status_code = response.status_code
-
-        if status_code in (401, 403):
-            raise ProviderAuthenticationError(
-                message=f"Authentication or authorization failed (HTTP {status_code}).",
-                provider_name=self.provider_name,
-                details={"status_code": status_code},
-            )
-
-        if status_code == 429:
-            retry_after = self._parse_retry_after(response.headers.get("Retry-After"))
-            raise ProviderRateLimitError(
-                message="Open-Meteo Archive API rate limit exceeded (HTTP 429).",
-                provider_name=self.provider_name,
-                retry_after_seconds=retry_after,
-                details={"status_code": status_code},
-            )
-
-        if status_code >= 400:
-            reason = self._extract_error_reason(response)
-            raise DataExtractionError(
-                message=f"Open-Meteo Archive API request failed (HTTP {status_code}): {reason}",
-                provider_name=self.provider_name,
-                details={"status_code": status_code, "reason": reason},
-            )
-
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise DataExtractionError(
-                message="Open-Meteo Archive API returned invalid JSON.",
-                provider_name=self.provider_name,
-            ) from exc
-
-        if not isinstance(payload, dict):
-            raise DataExtractionError(
-                message="Open-Meteo Archive API response JSON must be an object.",
-                provider_name=self.provider_name,
-            )
-
-        if payload.get("error") is True:
-            reason = str(payload.get("reason") or "Unspecified API error")
-            raise DataExtractionError(
-                message=f"Open-Meteo Archive API returned an error: {reason}",
-                provider_name=self.provider_name,
-                details={"reason": reason},
-            )
-
-        return payload
-
-    @staticmethod
-    def _parse_retry_after(header_value: Optional[str]) -> Optional[float]:
-        if not header_value:
-            return None
-        try:
-            seconds = float(header_value.strip())
-            return seconds if seconds >= 0.0 else None
-        except ValueError:
-            return None
-
-    @staticmethod
-    def _extract_error_reason(response: httpx.Response) -> str:
-        try:
-            payload = response.json()
-            if isinstance(payload, dict) and payload.get("reason"):
-                return str(payload["reason"])
-        except ValueError:
-            pass
-        text = response.text.strip()
-        return text if text else f"HTTP {response.status_code}"
+        return await self._http.get_json(
+            self._settings.OPEN_METEO_ARCHIVE_URL,
+            params=query_params,
+        )
 
     async def verify_access(self) -> ProviderStatus:
         """Verify Open-Meteo Archive API reachability with a minimal historical probe."""
