@@ -18,6 +18,7 @@ from app.ingestion.base import (
     record_fetch_cache_metadata,
     resolve_normalization_retrieved_at,
 )
+from app.ingestion.circuit_breaker import CircuitBreaker, CircuitBreakerConfig
 from app.ingestion.exceptions import (
     DataExtractionError,
     IngestionError,
@@ -234,11 +235,21 @@ class SoilGridsProvider(
         cache_ttl_seconds: Optional[float] = None,
         now_fn: Optional[NowFn] = None,
         metrics_registry: Optional[ProviderMetricsRegistry] = None,
+        circuit_breaker: Optional[CircuitBreaker] = None,
     ) -> None:
         self._client = client
         self._transport = transport
         self._settings = app_settings or settings
         self._metrics = metrics_registry
+        self._circuit_breaker = (
+            circuit_breaker
+            if circuit_breaker is not None
+            else CircuitBreaker(
+                provider_key=ProviderCacheRegistry.SOILGRIDS_SCOPE,
+                provider_name="ISRIC SoilGrids v2.0",
+                config=CircuitBreakerConfig.from_settings(self._settings),
+            )
+        )
         self._cache = (
             response_cache
             if response_cache is not None
@@ -268,7 +279,13 @@ class SoilGridsProvider(
             cache_ttl_seconds=ttl_seconds,
             cache_namespace=ProviderCacheRegistry.SOILGRIDS_SCOPE,
             metrics_registry=self._metrics,
+            circuit_breaker=self._circuit_breaker,
         )
+
+    @property
+    def circuit_breaker(self) -> CircuitBreaker:
+        """Return the CircuitBreaker protecting this provider."""
+        return self._circuit_breaker
 
     @property
     def response_cache(self) -> BoundedResponseCache:

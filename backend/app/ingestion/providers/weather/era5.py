@@ -19,6 +19,7 @@ from app.ingestion.base import (
     resolve_normalization_cache_metadata,
     resolve_normalization_retrieved_at,
 )
+from app.ingestion.circuit_breaker import CircuitBreaker, CircuitBreakerConfig
 from app.ingestion.exceptions import (
     DataExtractionError,
     IngestionError,
@@ -207,6 +208,7 @@ class Era5HistoricalWeatherProvider(
         now_fn: Optional[NowFn] = None,
         max_concurrent_chunks: int = ERA5_DEFAULT_MAX_CONCURRENT_CHUNKS,
         metrics_registry: Optional[ProviderMetricsRegistry] = None,
+        circuit_breaker: Optional[CircuitBreaker] = None,
     ) -> None:
         if (
             isinstance(max_concurrent_chunks, bool)
@@ -219,6 +221,15 @@ class Era5HistoricalWeatherProvider(
         self._settings = app_settings or settings
         self._max_concurrent_chunks = max_concurrent_chunks
         self._metrics = metrics_registry
+        self._circuit_breaker = (
+            circuit_breaker
+            if circuit_breaker is not None
+            else CircuitBreaker(
+                provider_key=ProviderCacheRegistry.ERA5_SCOPE,
+                provider_name="Open-Meteo ERA5 Historical",
+                config=CircuitBreakerConfig.from_settings(self._settings),
+            )
+        )
         self._cache = (
             response_cache
             if response_cache is not None
@@ -245,7 +256,13 @@ class Era5HistoricalWeatherProvider(
             cache_ttl_seconds=ttl_seconds,
             cache_namespace=ProviderCacheRegistry.ERA5_SCOPE,
             metrics_registry=self._metrics,
+            circuit_breaker=self._circuit_breaker,
         )
+
+    @property
+    def circuit_breaker(self) -> CircuitBreaker:
+        """Return the CircuitBreaker protecting this provider."""
+        return self._circuit_breaker
 
     @property
     def response_cache(self) -> BoundedResponseCache:

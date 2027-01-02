@@ -1,5 +1,6 @@
 """Shared asynchronous HTTPX client infrastructure and connection pooling for ingestion providers."""
 
+import asyncio
 from datetime import datetime, timezone
 import time
 from types import TracebackType
@@ -8,6 +9,7 @@ import httpx
 
 from app.core.config import Settings, settings
 from app.core.request_context import get_logger
+from app.ingestion.circuit_breaker import CircuitBreaker, CircuitBreakerConfig
 from app.ingestion.exceptions import (
     DataExtractionError,
     ProviderAuthenticationError,
@@ -162,6 +164,7 @@ class SharedHttpClient:
         max_response_bytes: Optional[int] = None,
         max_json_nesting_depth: int = DEFAULT_MAX_JSON_NESTING_DEPTH,
         metrics_registry: Optional[ProviderMetricsRegistry] = None,
+        circuit_breaker: Optional[CircuitBreaker] = None,
     ) -> None:
         self.provider_name = provider_name
         self._connect_timeout_seconds = connect_timeout_seconds
@@ -192,7 +195,13 @@ class SharedHttpClient:
             raise ValueError("max_json_nesting_depth must be a positive integer (>= 1).")
         self._max_json_nesting_depth: int = int(max_json_nesting_depth)
         self._metrics = metrics_registry
+        self._circuit_breaker = circuit_breaker
         self._owned_client: Optional[httpx.AsyncClient] = None
+
+    @property
+    def circuit_breaker(self) -> Optional[CircuitBreaker]:
+        """Return the optional per-provider CircuitBreaker bound to this client."""
+        return self._circuit_breaker
 
     @property
     def metrics_registry(self) -> Optional[ProviderMetricsRegistry]:
@@ -599,6 +608,39 @@ class SharedHttpClient:
         _record_failure(budget_err, exhausted=True)
         raise budget_err
 
+    async def _execute_guarded_upstream_request(
+        self,
+        url: str,
+        *,
+        params: Optional[Any],
+        http_method: str,
+    ) -> tuple[Dict[str, Any], datetime]:
+        """Enforce circuit breaker admission strictly around live upstream HTTP calls."""
+        breaker = self._circuit_breaker
+        if breaker is None:
+            return await self._execute_json_request_with_retry(
+                url,
+                params=params,
+                http_method=http_method,
+            )
+
+        permit = breaker.before_call()
+        try:
+            result = await self._execute_json_request_with_retry(
+                url,
+                params=params,
+                http_method=http_method,
+            )
+        except asyncio.CancelledError:
+            breaker.record_cancelled(permit)
+            raise
+        except BaseException as exc:
+            breaker.record_failure(permit, exc)
+            raise
+
+        breaker.record_success(permit)
+        return result
+
     async def get_json_with_metadata(
         self,
         url: str,
@@ -628,7 +670,7 @@ class SharedHttpClient:
                 key=cache_key,
                 ttl_seconds=self._cache_ttl_seconds,
                 provider_name=self.provider_name,
-                fetcher=lambda: self._execute_json_request_with_retry(
+                fetcher=lambda: self._execute_guarded_upstream_request(
                     url,
                     params=params,
                     http_method=http_method,
@@ -662,7 +704,7 @@ class SharedHttpClient:
                 provider_name=self.provider_name,
             )
 
-        payload, retrieved_at = await self._execute_json_request_with_retry(
+        payload, retrieved_at = await self._execute_guarded_upstream_request(
             url,
             params=params,
             http_method=http_method,
