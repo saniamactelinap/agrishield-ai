@@ -256,3 +256,25 @@ Process-local operational visibility is provided by `ProviderMetricsRegistry` (`
   - `DEGRADED`: Recent intermittent failures, HTTP retries, or `429` rate limits within the observation window.
   - `UNAVAILABLE`: Latest failure with no recent successes (or `>= 3` consecutive failures).
 - **Read-Only Endpoint:** `GET /api/diagnostics/providers` never issues upstream network probes and reflects only telemetry collected inside the current backend worker process.
+
+---
+
+## 12. Per-Provider Circuit Breaker & Controlled Recovery
+
+To avoid hammering failing upstream APIs during prolonged outages while preserving safe recovery, `CircuitBreaker` and `ProviderCircuitBreakerRegistry` (`backend/app/ingestion/circuit_breaker.py`) wrap live upstream HTTP calls in `SharedHttpClient`:
+
+- **Isolated State Machines:** `ProviderCircuitBreakerRegistry` maintains independent breaker instances for `open_meteo_forecast`, `open_meteo_era5`, and `soilgrids`, initialized during `app_lifespan` and reset cleanly on shutdown.
+- **Configuration & Conservative Defaults (`backend/app/core/config.py`):**
+  - `PROVIDER_CIRCUIT_BREAKER_ENABLED=True` (allows explicit opt-out)
+  - `PROVIDER_CIRCUIT_FAILURE_THRESHOLD=5` (avoids tripping on minor blips already absorbed by retries)
+  - `PROVIDER_CIRCUIT_RECOVERY_TIMEOUT_SECONDS=30.0` (monotonic cooldown before recovery trial)
+  - `PROVIDER_CIRCUIT_HALF_OPEN_MAX_CALLS=1` (single bounded recovery probe by default)
+- **Failure Accounting Rules (`is_circuit_countable_failure`):**
+  - Counts upstream `ProviderTimeoutError`, `ProviderConnectionError`, `ProviderRateLimitError`, `ProviderAuthenticationError`/`ProviderAccessVerificationError`, `ResponseSizeLimitError`, and HTTP `5xx` `DataExtractionError`s once per logical upstream call (internal retry attempts inside `SharedHttpClient` count as one logical breaker outcome).
+  - Never counts caller `asyncio.CancelledError`, local coordinate/parameter validation errors, schema normalization issues, HTTP `4xx` client rejections (`400`/`404`/`422`), or circuit-open rejections themselves.
+- **States & Cache Interaction:**
+  - `CLOSED` admits upstream requests; reaching `failure_threshold` trips to `OPEN`.
+  - `OPEN` blocks live requests immediately with `ProviderCircuitOpenError` (mapped by FastAPI error handlers to sanitized HTTP `503 PROVIDER_UNAVAILABLE` with `Retry-After`) until monotonic `recovery_timeout_seconds` elapses (`time.monotonic`, immune to wall-clock jumps).
+  - `HALF_OPEN` admits at most `half_open_max_calls` concurrent trial probes: success transitions to `CLOSED`, while failure reopens to `OPEN` and restarts cooldown.
+  - Cache hits from `BoundedResponseCache` never close an `OPEN` breaker or count as proof of live provider recovery, while expired or missing cache misses must clear `before_call()` before touching upstream.
+- **Diagnostics:** `GET /api/diagnostics/providers` exposes per-provider `circuit_breaker` state, consecutive failures, opens, half-open transitions, recoveries, rejections while open, transition timestamp, and `recovery_eligible` without triggering external calls, keeping circuit state distinct from `health_status`.
