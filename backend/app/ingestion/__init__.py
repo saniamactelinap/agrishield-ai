@@ -6,11 +6,20 @@ from app.ingestion.base import (
     IngestionResult,
     ProviderStatus,
 )
+from app.ingestion.circuit_breaker import (
+    CircuitBreaker,
+    CircuitBreakerConfig,
+    CircuitBreakerSnapshot,
+    CircuitState,
+    ProviderCircuitBreakerRegistry,
+    is_circuit_countable_failure,
+)
 from app.ingestion.exceptions import (
     DataExtractionError,
     IngestionError,
     ProviderAccessVerificationError,
     ProviderAuthenticationError,
+    ProviderCircuitOpenError,
     ProviderConnectionError,
     ProviderRateLimitError,
     ProviderTimeoutError,
@@ -48,8 +57,13 @@ __all__ = [
     "IngestionParameters",
     "IngestionResult",
     "ProviderStatus",
-    # Shared HTTP infrastructure, caching & retry policy
+    # Shared HTTP infrastructure, caching, circuit breaker & retry policy
     "SharedHttpClient",
+    "CircuitBreaker",
+    "CircuitBreakerConfig",
+    "CircuitBreakerSnapshot",
+    "CircuitState",
+    "ProviderCircuitBreakerRegistry",
     "ProviderHealthStatus",
     "ProviderMetricsRegistry",
     "ProviderTelemetrySnapshot",
@@ -64,10 +78,12 @@ __all__ = [
     "build_provider_cache_key",
     "compute_backoff_delay",
     "create_shared_http_client",
+    "is_circuit_countable_failure",
     "parse_retry_after",
     # Exceptions
     "IngestionError",
     "ProviderConnectionError",
+    "ProviderCircuitOpenError",
     "ProviderTimeoutError",
     "ProviderAuthenticationError",
     "ProviderRateLimitError",
