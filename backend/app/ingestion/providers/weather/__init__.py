@@ -5,6 +5,7 @@ from app.ingestion.providers.weather.era5 import (
     Era5Granularity,
     Era5HistoricalWeatherProvider,
     Era5Parameters,
+    split_date_range_into_chunks,
 )
 from app.ingestion.providers.weather.open_meteo import (
     ForecastGranularity,
@@ -20,4 +21,5 @@ __all__ = [
     "ForecastGranularity",
     "OpenMeteoForecastParameters",
     "OpenMeteoForecastProvider",
+    "split_date_range_into_chunks",
 ]
