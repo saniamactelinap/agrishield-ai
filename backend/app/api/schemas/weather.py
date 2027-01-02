@@ -9,6 +9,7 @@ from app.api.schemas.validators import (
     require_finite_float,
     strip_non_blank_str,
 )
+from app.core.config import settings
 from app.ingestion.base import IngestionResult
 from app.ingestion.providers.weather import (
     Era5Dataset,
@@ -178,6 +179,11 @@ class HistoricalWeatherQuery(_WeatherLocationQueryBase):
         if self.end_date > today_utc:
             raise ValueError(
                 f"end_date ({self.end_date}) cannot be in the future for historical reanalysis."
+            )
+        total_days = (self.end_date - self.start_date).days + 1
+        if total_days > settings.ERA5_MAX_RANGE_DAYS:
+            raise ValueError(
+                f"Requested date range spans {total_days} days, exceeding maximum supported ERA5 range of {settings.ERA5_MAX_RANGE_DAYS} days."
             )
         return self
 
