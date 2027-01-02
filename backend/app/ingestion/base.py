@@ -20,6 +20,10 @@ _normalize_retrieved_at_var: ContextVar[Optional[datetime]] = ContextVar(
     "agrishield_normalize_retrieved_at",
     default=None,
 )
+_normalize_cache_meta_var: ContextVar[Optional[CacheMetadata]] = ContextVar(
+    "agrishield_normalize_cache_meta",
+    default=None,
+)
 _last_fetch_retrieved_at_var: ContextVar[Optional[datetime]] = ContextVar(
     "agrishield_last_fetch_retrieved_at",
     default=None,
@@ -33,6 +37,34 @@ def record_fetch_cache_metadata(cache_metadata: CacheMetadata) -> None:
         sink.append(cache_metadata)
     else:
         _last_fetch_retrieved_at_var.set(cache_metadata.retrieved_at)
+
+
+def resolve_normalization_cache_metadata() -> Optional[CacheMetadata]:
+    """Return active task-scoped CacheMetadata during ``ingest()`` normalization, if present."""
+    return _normalize_cache_meta_var.get()
+
+
+def _aggregate_cache_metadata(items: List[CacheMetadata]) -> Optional[CacheMetadata]:
+    if not items:
+        return None
+    if len(items) == 1:
+        return items[0]
+    earliest_retrieved = min(item.retrieved_at for item in items)
+    latest_accessed = max(item.accessed_at for item in items)
+    all_from_cache = all(item.from_cache for item in items)
+    max_age = max(item.cache_age_seconds for item in items)
+    ttls = [item.ttl_seconds for item in items if item.ttl_seconds > 0.0]
+    return CacheMetadata(
+        from_cache=all_from_cache,
+        retrieved_at=earliest_retrieved,
+        accessed_at=latest_accessed,
+        provider_name=items[0].provider_name,
+        ttl_seconds=min(ttls) if ttls else 0.0,
+        cache_key=None,
+        cache_age_seconds=max_age,
+        expires_in_seconds=None,
+        coalesced=any(item.coalesced for item in items),
+    )
 
 
 def resolve_normalization_retrieved_at(
@@ -229,15 +261,17 @@ class BaseIngestionProvider(ABC, Generic[T, P]):
         finally:
             _ingest_cache_meta_var.reset(sink_token)
 
-        cache_meta = meta_sink[-1] if meta_sink else None
+        cache_meta = _aggregate_cache_metadata(meta_sink)
         effective_fetched_at = (
             cache_meta.retrieved_at if cache_meta is not None else datetime.now(timezone.utc)
         )
 
         ts_token = _normalize_retrieved_at_var.set(effective_fetched_at)
+        meta_token = _normalize_cache_meta_var.set(cache_meta)
         try:
             normalized_data = self.normalize(raw_data, params)
         finally:
+            _normalize_cache_meta_var.reset(meta_token)
             _normalize_retrieved_at_var.reset(ts_token)
 
         duration_ms = (time.perf_counter() - start_time) * 1000.0
