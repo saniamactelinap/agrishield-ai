@@ -237,3 +237,22 @@ Successful idempotent upstream provider responses (`GET` / `HEAD`) are cached in
   - Every chunk preserves `DataSourceType.REANALYSIS` provenance (`25000.0`m ERA5 spatial resolution) and its own `HistoricalChunkProvenance` (`start_date`, `end_date`, `record_count`, original upstream `retrieved_at`, `from_cache`, `cache_age_seconds`).
   - Series-level `source.retrieved_at` and `IngestionResult.fetched_at` track the earliest chunk's original upstream `retrieved_at`, ensuring partial or cached chunks cannot mask stale age behind newer requests.
 - **Known Limitations:** Hourly day-completeness checks evaluate UTC/fixed-offset 24-hour blocks because Open-Meteo Archive requests pass `timezone=UTC`. Partial-series usability depends on downstream consumers inspecting `completeness` (or `WaterBalanceService` per-day availability checks) rather than assuming contiguous full coverage.
+
+---
+
+## 11. Provider Observability, Diagnostics & Operational Health
+
+Process-local operational visibility is provided by `ProviderMetricsRegistry` (`backend/app/ingestion/observability.py`) and exposed via read-only diagnostics (`GET /api/diagnostics/providers` in `backend/app/api/routes/diagnostics.py`):
+
+- **Metrics Separation (Operations vs Attempts):**
+  - Logical provider operations (`operations_total`, `operations_succeeded`, `operations_failed`, rolling latency summary) are tracked once per `BaseIngestionProvider.ingest` call (and never inflated by internal retries).
+  - Transport wire attempts (`http_requests_total`, `http_attempts_total`), `retry_attempts_total`, `retry_exhausted_total`, `timeout_errors_total`, `connection_errors_total`, `rate_limit_429_total`, `retryable_http_errors_total`, `response_size_rejections_total`, and cache outcomes (`cache_hits_total`, `cache_misses_total`, `cache_coalesced_total`) are tracked at the `SharedHttpClient` boundary.
+  - ERA5 additionally records `chunks_total`, `chunks_succeeded`, `chunks_failed`, `complete_series_total`, `partial_series_total`, and latest completeness metrics.
+- **Cardinality & Thread Safety:** Metrics are keyed strictly by canonical provider identifier (`open_meteo_forecast`, `open_meteo_era5`, `soilgrids`), protected by `threading.Lock`, with a fixed-capacity ring buffer (`deque(maxlen=20)`) of recent outcomes so memory stays bounded.
+- **Structured Correlation Logging:** Uses `RequestIdLogFilter` under `agrishield.provider`, logging `provider`, `operation`, `request_id`, `outcome`, `cache_status`, `retry_count`, `duration_ms`, `error_category`, and `completeness` without logging credentials, URLs, raw payloads, or per-day records (`DEBUG` on clean cache hits, `INFO` on live successes, `WARNING` on retries, partial completeness, or failures).
+- **Evidence-Based Health States (`HEALTHY`, `DEGRADED`, `UNAVAILABLE`, `UNKNOWN`):**
+  - `UNKNOWN`: No observed provider operations since startup, or latest activity exceeds the staleness threshold (`3600s` default) — idle startup and old history never report `HEALTHY`.
+  - `HEALTHY`: Recent clean success within active window (`900s` default) with zero recent failures, retries, or rate-limit events.
+  - `DEGRADED`: Recent intermittent failures, HTTP retries, or `429` rate limits within the observation window.
+  - `UNAVAILABLE`: Latest failure with no recent successes (or `>= 3` consecutive failures).
+- **Read-Only Endpoint:** `GET /api/diagnostics/providers` never issues upstream network probes and reflects only telemetry collected inside the current backend worker process.
