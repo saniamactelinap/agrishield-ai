@@ -215,3 +215,25 @@ Successful idempotent upstream provider responses (`GET` / `HEAD`) are cached in
   - Retryable upstream HTTP statuses (`429`, `500`, `502`, `503`, `504` — including HTML `502`/`503` gateway error pages) are evaluated from headers before successful-response Content-Type/JSON checks, closing the stream prior to backoff sleep.
   - Permanent failures (`ResponseSizeLimitError`, invalid `Content-Type`, malformed JSON, non-object JSON) are neither retried unnecessarily nor stored in `BoundedResponseCache`.
 - **Known Limitations:** Stream-byte accounting protects per-request memory after transport decompression. Content-encoding compression bombs are guarded by keeping `HTTP_MAX_RESPONSE_BYTES` bounded per request; malformed or missing `Content-Length` headers rely on streamed chunk limits rather than rejecting responses upfront.
+
+---
+
+## 10. ERA5 Historical Reanalysis Chunking & Completeness Policy
+
+`Era5HistoricalWeatherProvider` (`backend/app/ingestion/providers/weather/era5.py`) and `HistoricalWeatherSeries` (`backend/app/schemas/weather.py`) enforce strict historical integrity without altering downstream FAO-56 scientific formulas:
+
+- **Bounds & Chunked Date-Range Splitting:**
+  - `ERA5_MIN_START_DATE = 1940-01-01`; `end_date` cannot precede `start_date` or exceed current UTC date.
+  - Requests exceeding `ERA5_MAX_RANGE_DAYS` (`1827` days / ~5 years default) are rejected prior to network execution (`422` at API boundary, `DataExtractionError` in provider).
+  - Ranges spanning more than `ERA5_CHUNK_DAYS` (`366` days default) are split by `split_date_range_into_chunks` into contiguous, non-overlapping, gap-free inclusive `[start, end]` windows executed through `SharedHttpClient` with bounded concurrency (`ERA5_DEFAULT_MAX_CONCURRENT_CHUNKS = 2`) so retries, caching, and response-safety limits apply independently per chunk. Single-chunk queries execute directly as one upstream request.
+- **Chronological, Duplicate & Window Validation:**
+  - Every chunk payload converts source timestamps using `utc_offset_seconds` to UTC, rejects records outside the requested chunk calendar window or overlapping another chunk, and raises `SchemaNormalizationError` on empty chunks, duplicate timestamps/dates, out-of-order timestamps, non-finite numeric values, or null required fields.
+  - Valid zero-valued measurements (e.g., `rainfall_mm = 0.0`, `precipitation_hours = 0.0`, `wind_speed_kmh = 0.0`, `solar_radiation_mj_m2 = 0.0`) are preserved as valid measurements and never misclassified as missing.
+- **Partial-Data & Completeness Representation (`HistoricalCompletenessMetadata`):**
+  - `COMPLETE`: Every expected timestep (`1/day` for daily, `24/day` for hourly) and all requested ERA5 variables for that granularity are present and finite.
+  - `PARTIAL`: Valid historical records are missing expected dates/hours (e.g., ERA5 publication lag or upstream gaps) or requested optional variables are absent/`None`; explicit `missing_dates`, `missing_variables`, `completeness_ratio`, and human-readable `warnings` are attached without interpolating or fabricating missing records.
+  - `UNAVAILABLE`: Schema invariant status for zero-record results; zero-record responses and failed/malformed chunks fail fast (`SchemaNormalizationError` / `IngestionError`) rather than silently dropping failed chunks.
+- **Provenance & Chunk Caching:**
+  - Every chunk preserves `DataSourceType.REANALYSIS` provenance (`25000.0`m ERA5 spatial resolution) and its own `HistoricalChunkProvenance` (`start_date`, `end_date`, `record_count`, original upstream `retrieved_at`, `from_cache`, `cache_age_seconds`).
+  - Series-level `source.retrieved_at` and `IngestionResult.fetched_at` track the earliest chunk's original upstream `retrieved_at`, ensuring partial or cached chunks cannot mask stale age behind newer requests.
+- **Known Limitations:** Hourly day-completeness checks evaluate UTC/fixed-offset 24-hour blocks because Open-Meteo Archive requests pass `timezone=UTC`. Partial-series usability depends on downstream consumers inspecting `completeness` (or `WaterBalanceService` per-day availability checks) rather than assuming contiguous full coverage.
