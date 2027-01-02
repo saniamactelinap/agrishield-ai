@@ -10,6 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.common import DataSourceMetadata, DataSourceType
 from app.schemas.location import LocationReference
 from app.ingestion.exceptions import ProviderAccessVerificationError
+from app.ingestion.observability import (
+    ProviderMetricsRegistry,
+    begin_operation_trace,
+    end_operation_trace,
+)
 from app.ingestion.response_cache import CacheMetadata
 
 _ingest_cache_meta_var: ContextVar[Optional[List[CacheMetadata]]] = ContextVar(
@@ -194,6 +199,16 @@ class BaseIngestionProvider(ABC, Generic[T, P]):
         pass
 
     @property
+    def telemetry_key(self) -> str:
+        """Canonical metrics identifier for this provider (overridden when multi-endpoint)."""
+        return self.provider_name
+
+    @property
+    def metrics_registry(self) -> Optional[ProviderMetricsRegistry]:
+        """Optional ProviderMetricsRegistry collecting telemetry for this provider."""
+        return None
+
+    @property
     def default_spatial_resolution_m(self) -> Optional[float]:
         """Default spatial resolution in meters if applicable (for satellite/gridded data)."""
         return None
@@ -254,35 +269,77 @@ class BaseIngestionProvider(ABC, Generic[T, P]):
                 )
 
         start_time = time.perf_counter()
+        trace_token, trace = begin_operation_trace(
+            provider_key=self.telemetry_key,
+            operation_name="ingest",
+        )
         meta_sink: List[CacheMetadata] = []
         sink_token = _ingest_cache_meta_var.set(meta_sink)
         try:
-            raw_data = await self.fetch_raw(params)
+            try:
+                raw_data = await self.fetch_raw(params)
+            finally:
+                _ingest_cache_meta_var.reset(sink_token)
+
+            cache_meta = _aggregate_cache_metadata(meta_sink)
+            effective_fetched_at = (
+                cache_meta.retrieved_at if cache_meta is not None else datetime.now(timezone.utc)
+            )
+
+            ts_token = _normalize_retrieved_at_var.set(effective_fetched_at)
+            meta_token = _normalize_cache_meta_var.set(cache_meta)
+            try:
+                normalized_data = self.normalize(raw_data, params)
+            finally:
+                _normalize_cache_meta_var.reset(meta_token)
+                _normalize_retrieved_at_var.reset(ts_token)
+
+            duration_ms = (time.perf_counter() - start_time) * 1000.0
+            completeness = getattr(normalized_data, "completeness", None)
+            if completeness is not None:
+                status_obj = getattr(completeness, "status", None)
+                trace.completeness_status = (
+                    status_obj.value if hasattr(status_obj, "value") else str(status_obj)
+                )
+                trace.completeness_ratio = getattr(completeness, "completeness_ratio", None)
+                chunk_cnt = getattr(completeness, "chunk_count", None)
+                if isinstance(chunk_cnt, int) and chunk_cnt > 0 and trace.chunk_count == 0:
+                    trace.chunk_count = chunk_cnt
+                    trace.chunks_succeeded = chunk_cnt
+
+            if self.metrics_registry is not None:
+                self.metrics_registry.record_operation_outcome(
+                    provider_key=self.telemetry_key,
+                    provider_name=self.provider_name,
+                    source_type=self.source_type,
+                    operation_name="ingest",
+                    duration_ms=duration_ms,
+                    success=True,
+                    trace=trace,
+                )
+
+            metadata = self.build_metadata(retrieved_at=effective_fetched_at)
+            return IngestionResult(
+                data=normalized_data,
+                metadata=metadata,
+                duration_ms=duration_ms,
+                fetched_at=effective_fetched_at,
+                cache_metadata=cache_meta,
+            )
+        except Exception as exc:
+            duration_ms = (time.perf_counter() - start_time) * 1000.0
+            if self.metrics_registry is not None:
+                self.metrics_registry.record_operation_outcome(
+                    provider_key=self.telemetry_key,
+                    provider_name=self.provider_name,
+                    source_type=self.source_type,
+                    operation_name="ingest",
+                    duration_ms=duration_ms,
+                    success=False,
+                    error=exc,
+                    trace=trace,
+                )
+            raise
         finally:
-            _ingest_cache_meta_var.reset(sink_token)
-
-        cache_meta = _aggregate_cache_metadata(meta_sink)
-        effective_fetched_at = (
-            cache_meta.retrieved_at if cache_meta is not None else datetime.now(timezone.utc)
-        )
-
-        ts_token = _normalize_retrieved_at_var.set(effective_fetched_at)
-        meta_token = _normalize_cache_meta_var.set(cache_meta)
-        try:
-            normalized_data = self.normalize(raw_data, params)
-        finally:
-            _normalize_cache_meta_var.reset(meta_token)
-            _normalize_retrieved_at_var.reset(ts_token)
-
-        duration_ms = (time.perf_counter() - start_time) * 1000.0
-
-        metadata = self.build_metadata(retrieved_at=effective_fetched_at)
-
-        return IngestionResult(
-            data=normalized_data,
-            metadata=metadata,
-            duration_ms=duration_ms,
-            fetched_at=effective_fetched_at,
-            cache_metadata=cache_meta,
-        )
+            end_operation_trace(trace_token)
 

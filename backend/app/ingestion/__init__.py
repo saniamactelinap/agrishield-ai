@@ -23,6 +23,11 @@ from app.ingestion.http_client import (
     build_http_timeout,
     create_shared_http_client,
 )
+from app.ingestion.observability import (
+    ProviderHealthStatus,
+    ProviderMetricsRegistry,
+    ProviderTelemetrySnapshot,
+)
 from app.ingestion.response_cache import (
     BoundedResponseCache,
     CacheMetadata,
@@ -45,6 +50,9 @@ __all__ = [
     "ProviderStatus",
     # Shared HTTP infrastructure, caching & retry policy
     "SharedHttpClient",
+    "ProviderHealthStatus",
+    "ProviderMetricsRegistry",
+    "ProviderTelemetrySnapshot",
     "BoundedResponseCache",
     "ProviderCacheRegistry",
     "CacheMetadata",

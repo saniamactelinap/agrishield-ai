@@ -1,6 +1,7 @@
 """Shared asynchronous HTTPX client infrastructure and connection pooling for ingestion providers."""
 
 from datetime import datetime, timezone
+import time
 from types import TracebackType
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple, Type
 import httpx
@@ -15,6 +16,7 @@ from app.ingestion.exceptions import (
     ProviderTimeoutError,
     ResponseSizeLimitError,
 )
+from app.ingestion.observability import ProviderMetricsRegistry
 from app.ingestion.response_cache import (
     BoundedResponseCache,
     CacheMetadata,
@@ -159,6 +161,7 @@ class SharedHttpClient:
         cache_namespace: Optional[str] = None,
         max_response_bytes: Optional[int] = None,
         max_json_nesting_depth: int = DEFAULT_MAX_JSON_NESTING_DEPTH,
+        metrics_registry: Optional[ProviderMetricsRegistry] = None,
     ) -> None:
         self.provider_name = provider_name
         self._connect_timeout_seconds = connect_timeout_seconds
@@ -188,7 +191,13 @@ class SharedHttpClient:
         if isinstance(max_json_nesting_depth, bool) or max_json_nesting_depth < 1:
             raise ValueError("max_json_nesting_depth must be a positive integer (>= 1).")
         self._max_json_nesting_depth: int = int(max_json_nesting_depth)
+        self._metrics = metrics_registry
         self._owned_client: Optional[httpx.AsyncClient] = None
+
+    @property
+    def metrics_registry(self) -> Optional[ProviderMetricsRegistry]:
+        """Return the optional ProviderMetricsRegistry attached to this client."""
+        return self._metrics
 
     @property
     def max_response_bytes(self) -> int:
@@ -432,8 +441,27 @@ class SharedHttpClient:
         policy = self._retry_policy
         method_retryable = policy.is_method_retryable(http_method)
         remaining_budget = policy.max_total_seconds
+        start_mono = time.perf_counter()
+        attempts_used = 0
+
+        def _record_failure(exc: BaseException, *, exhausted: bool = False) -> None:
+            if self._metrics is None:
+                return
+            details = getattr(exc, "details", None)
+            err_status = details.get("status_code") if isinstance(details, dict) else None
+            self._metrics.record_http_call_completion(
+                self._cache_namespace,
+                attempts=max(1, attempts_used),
+                duration_ms=(time.perf_counter() - start_mono) * 1000.0,
+                success=False,
+                status_code=err_status,
+                error=exc,
+                retry_exhausted=exhausted,
+                provider_name=self.provider_name,
+            )
 
         for attempt in range(policy.max_attempts):
+            attempts_used = attempt + 1
             has_next_attempt = (attempt + 1) < policy.max_attempts
             try:
                 outcome, first, second = await self._send_and_stream_attempt(
@@ -458,6 +486,12 @@ class SharedHttpClient:
                     )
                     if delay is not None:
                         remaining_budget -= delay
+                        if self._metrics is not None:
+                            self._metrics.record_http_retry_signal(
+                                self._cache_namespace,
+                                is_timeout=True,
+                                provider_name=self.provider_name,
+                            )
                         logger.warning(
                             "Retrying %s after timeout | attempt=%s/%s delay_s=%.3f",
                             self.provider_name,
@@ -467,10 +501,12 @@ class SharedHttpClient:
                         )
                         await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
                         continue
-                raise ProviderTimeoutError(
+                err = ProviderTimeoutError(
                     message=f"Request to {self.provider_name} timed out: {exc}",
                     provider_name=self.provider_name,
-                ) from exc
+                )
+                _record_failure(err, exhausted=(method_retryable and policy.max_attempts > 1))
+                raise err from exc
             except httpx.RequestError as exc:
                 if method_retryable and has_next_attempt:
                     delay = compute_backoff_delay(
@@ -481,6 +517,12 @@ class SharedHttpClient:
                     )
                     if delay is not None:
                         remaining_budget -= delay
+                        if self._metrics is not None:
+                            self._metrics.record_http_retry_signal(
+                                self._cache_namespace,
+                                is_connection_error=True,
+                                provider_name=self.provider_name,
+                            )
                         logger.warning(
                             "Retrying %s after connection error | attempt=%s/%s delay_s=%.3f",
                             self.provider_name,
@@ -490,15 +532,29 @@ class SharedHttpClient:
                         )
                         await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
                         continue
-                raise ProviderConnectionError(
+                err = ProviderConnectionError(
                     message=f"Network failure while contacting {self.provider_name}: {exc}",
                     provider_name=self.provider_name,
-                ) from exc
+                )
+                _record_failure(err, exhausted=(method_retryable and policy.max_attempts > 1))
+                raise err from exc
+            except Exception as exc:
+                was_exhausted = (
+                    isinstance(exc, ProviderRateLimitError) or (attempts_used > 1)
+                ) and method_retryable and policy.max_attempts > 1
+                _record_failure(exc, exhausted=was_exhausted)
+                raise
 
             if outcome == "retry":
                 delay = float(first)
                 retry_status = int(second)
                 remaining_budget -= delay
+                if self._metrics is not None:
+                    self._metrics.record_http_retry_signal(
+                        self._cache_namespace,
+                        status_code=retry_status,
+                        provider_name=self.provider_name,
+                    )
                 logger.warning(
                     "Retrying %s after HTTP %s | attempt=%s/%s delay_s=%.3f",
                     self.provider_name,
@@ -510,21 +566,38 @@ class SharedHttpClient:
                 await sleep_with_policy(delay, sleep_fn=self._sleep_fn)
                 continue
 
-            payload = self._validate_and_decode_json_bytes(
-                first,
-                content_type=second,
-            )
+            try:
+                payload = self._validate_and_decode_json_bytes(
+                    first,
+                    content_type=second,
+                )
+            except Exception as exc:
+                _record_failure(exc, exhausted=(attempts_used > 1))
+                raise
+
             retrieved_at = self._now_fn()
             if retrieved_at.tzinfo is None or retrieved_at.utcoffset() is None:
                 retrieved_at = retrieved_at.replace(tzinfo=timezone.utc)
             else:
                 retrieved_at = retrieved_at.astimezone(timezone.utc)
+
+            if self._metrics is not None:
+                self._metrics.record_http_call_completion(
+                    self._cache_namespace,
+                    attempts=max(1, attempts_used),
+                    duration_ms=(time.perf_counter() - start_mono) * 1000.0,
+                    success=True,
+                    status_code=200,
+                    provider_name=self.provider_name,
+                )
             return payload, retrieved_at
 
-        raise ProviderConnectionError(
+        budget_err = ProviderConnectionError(
             message=f"Exceeded retry budget while contacting {self.provider_name}.",
             provider_name=self.provider_name,
         )
+        _record_failure(budget_err, exhausted=True)
+        raise budget_err
 
     async def get_json_with_metadata(
         self,
@@ -544,13 +617,14 @@ class SharedHttpClient:
         )
 
         if cache_eligible and self._response_cache is not None:
+            start_mono = time.perf_counter()
             cache_key = build_provider_cache_key(
                 namespace=self._cache_namespace,
                 method=http_method,
                 url=url,
                 params=params,
             )
-            return await self._response_cache.get_or_fetch(
+            res = await self._response_cache.get_or_fetch(
                 key=cache_key,
                 ttl_seconds=self._cache_ttl_seconds,
                 provider_name=self.provider_name,
@@ -559,6 +633,33 @@ class SharedHttpClient:
                     params=params,
                     http_method=http_method,
                 ),
+            )
+            if self._metrics is not None:
+                self._metrics.record_cache_outcome(
+                    self._cache_namespace,
+                    from_cache=res.cache_metadata.from_cache,
+                    coalesced=res.cache_metadata.coalesced,
+                    cache_enabled=True,
+                    provider_name=self.provider_name,
+                )
+                if res.cache_metadata.from_cache or res.cache_metadata.coalesced:
+                    self._metrics.record_http_call_completion(
+                        self._cache_namespace,
+                        attempts=0,
+                        duration_ms=(time.perf_counter() - start_mono) * 1000.0,
+                        success=True,
+                        provider_name=self.provider_name,
+                        from_cache=res.cache_metadata.from_cache,
+                        coalesced=res.cache_metadata.coalesced,
+                    )
+            return res
+
+        if self._metrics is not None:
+            self._metrics.record_cache_outcome(
+                self._cache_namespace,
+                from_cache=False,
+                cache_enabled=False,
+                provider_name=self.provider_name,
             )
 
         payload, retrieved_at = await self._execute_json_request_with_retry(
