@@ -6,10 +6,12 @@ import httpx
 
 from app.api.schemas.soil import SoilProfileQuery
 from app.core.http_pool import (
+    get_shared_circuit_breakers,
     get_shared_http_client,
     get_shared_provider_metrics,
     get_shared_response_caches,
 )
+from app.ingestion.circuit_breaker import ProviderCircuitBreakerRegistry
 from app.ingestion.observability import ProviderMetricsRegistry
 from app.ingestion.providers.soil import SoilGridsProvider
 from app.ingestion.response_cache import ProviderCacheRegistry
@@ -23,13 +25,17 @@ def get_soil_service(
     http_client: Annotated[Optional[httpx.AsyncClient], Depends(get_shared_http_client)] = None,
     cache_registry: Annotated[Optional[ProviderCacheRegistry], Depends(get_shared_response_caches)] = None,
     metrics_registry: Annotated[Optional[ProviderMetricsRegistry], Depends(get_shared_provider_metrics)] = None,
+    circuit_breakers: Annotated[
+        Optional[ProviderCircuitBreakerRegistry], Depends(get_shared_circuit_breakers)
+    ] = None,
 ) -> SoilService:
-    """FastAPI dependency providing SoilService wired to shared HTTP pool, cache, and metrics."""
+    """FastAPI dependency providing SoilService wired to shared HTTP pool, cache, metrics, and breaker."""
     return SoilService(
         provider=SoilGridsProvider(
             client=http_client,
             response_cache=cache_registry.soilgrids if cache_registry is not None else None,
             metrics_registry=metrics_registry,
+            circuit_breaker=circuit_breakers.soilgrids if circuit_breakers is not None else None,
         )
     )
 

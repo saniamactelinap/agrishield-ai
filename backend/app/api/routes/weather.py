@@ -10,10 +10,12 @@ from app.api.schemas.weather import (
     WeatherForecastResponse,
 )
 from app.core.http_pool import (
+    get_shared_circuit_breakers,
     get_shared_http_client,
     get_shared_provider_metrics,
     get_shared_response_caches,
 )
+from app.ingestion.circuit_breaker import ProviderCircuitBreakerRegistry
 from app.ingestion.observability import ProviderMetricsRegistry
 from app.ingestion.providers.weather import (
     Era5HistoricalWeatherProvider,
@@ -30,18 +32,23 @@ def get_weather_service(
     http_client: Annotated[Optional[httpx.AsyncClient], Depends(get_shared_http_client)] = None,
     cache_registry: Annotated[Optional[ProviderCacheRegistry], Depends(get_shared_response_caches)] = None,
     metrics_registry: Annotated[Optional[ProviderMetricsRegistry], Depends(get_shared_provider_metrics)] = None,
+    circuit_breakers: Annotated[
+        Optional[ProviderCircuitBreakerRegistry], Depends(get_shared_circuit_breakers)
+    ] = None,
 ) -> WeatherService:
-    """FastAPI dependency providing WeatherService wired to shared HTTP pool, caches, and metrics."""
+    """FastAPI dependency providing WeatherService wired to shared HTTP pool, caches, metrics, and breakers."""
     return WeatherService(
         provider=OpenMeteoForecastProvider(
             client=http_client,
             response_cache=cache_registry.forecast if cache_registry is not None else None,
             metrics_registry=metrics_registry,
+            circuit_breaker=circuit_breakers.forecast if circuit_breakers is not None else None,
         ),
         historical_provider=Era5HistoricalWeatherProvider(
             client=http_client,
             response_cache=cache_registry.era5 if cache_registry is not None else None,
             metrics_registry=metrics_registry,
+            circuit_breaker=circuit_breakers.era5 if circuit_breakers is not None else None,
         ),
     )
 

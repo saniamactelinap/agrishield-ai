@@ -7,6 +7,7 @@ import httpx
 
 from app.core.config import Settings, settings
 from app.core.request_context import get_logger
+from app.ingestion.circuit_breaker import ProviderCircuitBreakerRegistry
 from app.ingestion.http_client import create_shared_http_client
 from app.ingestion.observability import ProviderMetricsRegistry
 from app.ingestion.response_cache import ProviderCacheRegistry
@@ -31,12 +32,37 @@ async def init_http_pool(
     app.state.http_client = client
     init_response_cache_registry(app, app_settings=cfg)
     init_provider_metrics_registry(app)
+    init_circuit_breaker_registry(app, app_settings=cfg)
     logger.info(
         "Initialized shared HTTP client pool | max_connections=%s max_keepalive=%s",
         cfg.HTTP_MAX_CONNECTIONS,
         cfg.HTTP_MAX_KEEPALIVE_CONNECTIONS,
     )
     return client
+
+
+def init_circuit_breaker_registry(
+    app: FastAPI,
+    *,
+    app_settings: Optional[Settings] = None,
+) -> ProviderCircuitBreakerRegistry:
+    """Initialize and attach a per-provider ProviderCircuitBreakerRegistry onto ``app.state``."""
+    existing: Optional[ProviderCircuitBreakerRegistry] = getattr(
+        app.state, "circuit_breakers", None
+    )
+    if existing is not None:
+        return existing
+
+    cfg = app_settings or settings
+    registry = ProviderCircuitBreakerRegistry(app_settings=cfg)
+    app.state.circuit_breakers = registry
+    logger.info(
+        "Initialized provider circuit breaker registry | enabled=%s threshold=%s cooldown_s=%s",
+        cfg.PROVIDER_CIRCUIT_BREAKER_ENABLED,
+        cfg.PROVIDER_CIRCUIT_FAILURE_THRESHOLD,
+        cfg.PROVIDER_CIRCUIT_RECOVERY_TIMEOUT_SECONDS,
+    )
+    return registry
 
 
 def init_provider_metrics_registry(app: FastAPI) -> ProviderMetricsRegistry:
@@ -72,7 +98,14 @@ def init_response_cache_registry(
 
 
 async def close_http_pool(app: FastAPI) -> None:
-    """Safely close and clear the shared pooled ``httpx.AsyncClient``, caches, and metrics on ``app.state``."""
+    """Safely close and clear the shared pooled ``httpx.AsyncClient``, caches, metrics, and breakers."""
+    breakers: Optional[ProviderCircuitBreakerRegistry] = getattr(
+        app.state, "circuit_breakers", None
+    )
+    app.state.circuit_breakers = None
+    if breakers is not None:
+        breakers.reset_all()
+
     metrics: Optional[ProviderMetricsRegistry] = getattr(app.state, "provider_metrics", None)
     app.state.provider_metrics = None
     if metrics is not None:
@@ -117,3 +150,8 @@ def get_shared_response_caches(request: Request) -> Optional[ProviderCacheRegist
 def get_shared_provider_metrics(request: Request) -> Optional[ProviderMetricsRegistry]:
     """FastAPI dependency returning the active lifespan ``ProviderMetricsRegistry``, if available."""
     return getattr(request.app.state, "provider_metrics", None)
+
+
+def get_shared_circuit_breakers(request: Request) -> Optional[ProviderCircuitBreakerRegistry]:
+    """FastAPI dependency returning the active lifespan ``ProviderCircuitBreakerRegistry``, if available."""
+    return getattr(request.app.state, "circuit_breakers", None)
