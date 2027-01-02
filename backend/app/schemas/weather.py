@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from enum import Enum
 from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.common import DataSourceMetadata
@@ -285,6 +286,116 @@ class HistoricalWeatherPoint(BaseModel):
         return self
 
 
+class HistoricalCompletenessStatus(str, Enum):
+    """Explicit completeness classification for retrieved historical weather series."""
+
+    COMPLETE = "COMPLETE"
+    PARTIAL = "PARTIAL"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+class HistoricalChunkProvenance(BaseModel):
+    """Provenance and timing record for a single bounded historical retrieval chunk."""
+
+    start_date: date = Field(..., description="Inclusive chunk start date (YYYY-MM-DD)")
+    end_date: date = Field(..., description="Inclusive chunk end date (YYYY-MM-DD)")
+    record_count: int = Field(..., ge=0, description="Number of valid normalized records in this chunk")
+    retrieved_at: datetime = Field(
+        ...,
+        description="Original upstream UTC retrieval timestamp for this chunk",
+    )
+    from_cache: bool = Field(
+        default=False,
+        description="True when this chunk payload was served from response cache",
+    )
+    cache_age_seconds: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        description="Age in seconds since original upstream retrieval when served from cache",
+    )
+    source_record_id: Optional[str] = Field(
+        default=None,
+        description="Canonical source identifier stamped for this chunk",
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def validate_chunk_dates(self) -> "HistoricalChunkProvenance":
+        if self.end_date < self.start_date:
+            raise ValueError(
+                f"Chunk end_date ({self.end_date}) cannot precede start_date ({self.start_date})."
+            )
+        if self.retrieved_at.tzinfo is None or self.retrieved_at.utcoffset() is None:
+            raise ValueError("Chunk retrieved_at must be timezone-aware.")
+        return self
+
+
+class HistoricalCompletenessMetadata(BaseModel):
+    """Audit summary distinguishing complete historical series from partial or missing records."""
+
+    status: HistoricalCompletenessStatus = Field(
+        ...,
+        description="Completeness status: COMPLETE, PARTIAL, or UNAVAILABLE",
+    )
+    expected_records: int = Field(
+        ...,
+        ge=1,
+        description="Expected count of timestamps/days across the requested inclusive window",
+    )
+    received_records: int = Field(
+        ...,
+        ge=0,
+        description="Actual count of validated historical records returned",
+    )
+    missing_records: int = Field(
+        ...,
+        ge=0,
+        description="Number of missing expected records (expected - received)",
+    )
+    completeness_ratio: float = Field(
+        ...,
+        ge=0.0,
+        le=1.0,
+        description="Fraction of expected records received cleanly in [0.0, 1.0]",
+    )
+    missing_dates: List[date] = Field(
+        default_factory=list,
+        description="Calendar dates within the requested window missing some or all expected records",
+    )
+    missing_variables: List[str] = Field(
+        default_factory=list,
+        description="Requested optional variables omitted or containing null values",
+    )
+    chunk_count: int = Field(
+        default=1,
+        ge=1,
+        description="Total number of upstream historical chunks retrieved for this request",
+    )
+    chunks: List[HistoricalChunkProvenance] = Field(
+        default_factory=list,
+        description="Ordered chunk-level provenance records preserving original retrieval timestamps",
+    )
+    warnings: List[str] = Field(
+        default_factory=list,
+        description="Explicit completeness or missing-variable warnings",
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def validate_completeness_invariants(self) -> "HistoricalCompletenessMetadata":
+        if self.received_records == 0 and self.status != HistoricalCompletenessStatus.UNAVAILABLE:
+            raise ValueError("Zero received records must have status UNAVAILABLE.")
+        if self.status == HistoricalCompletenessStatus.COMPLETE and (
+            self.missing_records > 0 or len(self.missing_dates) > 0 or len(self.missing_variables) > 0
+        ):
+            raise ValueError(
+                "COMPLETE historical series cannot contain missing records, missing dates, or missing variables."
+            )
+        return self
+
+
 class HistoricalWeatherSeries(BaseModel):
     """Ordered collection of historical weather reanalysis points over a date window."""
 
@@ -303,6 +414,10 @@ class HistoricalWeatherSeries(BaseModel):
         description="Sequential list of historical weather points",
     )
     source: DataSourceMetadata = Field(..., description="Reanalysis provider and dataset provenance")
+    completeness: Optional[HistoricalCompletenessMetadata] = Field(
+        default=None,
+        description="Completeness audit and chunk-level provenance metadata",
+    )
 
     model_config = ConfigDict(extra="forbid")
 
