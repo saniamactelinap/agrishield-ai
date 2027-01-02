@@ -4,7 +4,17 @@ from app.api.errors import register_exception_handlers
 from app.core.config import settings
 from app.core.http_pool import app_lifespan
 from app.core.request_context import RequestIdMiddleware
-from app.api.routes import crop_water, health, irrigation, soil, soil_water, water_balance, water_supply, weather
+from app.api.routes import (
+    crop_water,
+    diagnostics,
+    health,
+    irrigation,
+    soil,
+    soil_water,
+    water_balance,
+    water_supply,
+    weather,
+)
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -31,6 +41,7 @@ register_exception_handlers(app)
 
 # Register API routers
 app.include_router(health.router, prefix=settings.API_V1_STR, tags=["Health"])
+app.include_router(diagnostics.router, prefix=settings.API_V1_STR)
 app.include_router(weather.router, prefix=settings.API_V1_STR)
 app.include_router(soil.router, prefix=settings.API_V1_STR)
 app.include_router(water_balance.router, prefix=settings.API_V1_STR)
