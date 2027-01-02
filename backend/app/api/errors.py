@@ -32,6 +32,7 @@ from app.ingestion.exceptions import (
     IngestionError,
     ProviderAccessVerificationError,
     ProviderAuthenticationError,
+    ProviderCircuitOpenError,
     ProviderConnectionError,
     ProviderRateLimitError,
     ProviderTimeoutError,
@@ -54,6 +55,21 @@ def map_ingestion_error_to_app_error(exc: IngestionError) -> UpstreamProviderErr
             code=ErrorCode.PROVIDER_TIMEOUT,
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             details=safe_details,
+        )
+
+    if isinstance(exc, ProviderCircuitOpenError):
+        headers: Optional[Dict[str, str]] = None
+        if exc.retry_after_seconds is not None and math.isfinite(exc.retry_after_seconds):
+            retry_after_int = max(1, math.ceil(exc.retry_after_seconds))
+            headers = {"Retry-After": str(retry_after_int)}
+            safe_details["retry_after_seconds"] = retry_after_int
+        safe_details["circuit_state"] = exc.circuit_state
+        return UpstreamProviderError(
+            message=f"{provider} data provider is temporarily paused due to repeated upstream failures.",
+            code=ErrorCode.PROVIDER_UNAVAILABLE,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            details=safe_details,
+            headers=headers,
         )
 
     if isinstance(exc, ProviderConnectionError):

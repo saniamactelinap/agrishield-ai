@@ -26,6 +26,26 @@ class ProviderConnectionError(IngestionError):
     """Raised when an external data provider or telemetry endpoint is unreachable or times out."""
 
 
+class ProviderCircuitOpenError(ProviderConnectionError):
+    """Raised when a provider circuit breaker is OPEN and temporarily blocks upstream requests."""
+
+    def __init__(
+        self,
+        message: str,
+        provider_name: Optional[str] = None,
+        retry_after_seconds: Optional[float] = None,
+        circuit_state: str = "OPEN",
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        merged = dict(details or {})
+        merged.setdefault("circuit_state", circuit_state)
+        if retry_after_seconds is not None:
+            merged.setdefault("retry_after_seconds", round(max(0.0, retry_after_seconds), 3))
+        super().__init__(message, provider_name=provider_name, details=merged)
+        self.retry_after_seconds = retry_after_seconds
+        self.circuit_state = circuit_state
+
+
 class ProviderTimeoutError(ProviderConnectionError):
     """Raised when an external data provider request exceeds configured connect/read/write timeout."""
 
