@@ -163,6 +163,30 @@ class Settings(BaseSettings):
         description="Maximum total calendar days permitted in a single ERA5 historical weather request (~5 years)",
     )
 
+    # Provider-specific circuit breaker and controlled recovery settings
+    PROVIDER_CIRCUIT_BREAKER_ENABLED: bool = Field(
+        default=True,
+        description="Enable per-provider circuit breaking to halt repeated requests during upstream outages",
+    )
+    PROVIDER_CIRCUIT_FAILURE_THRESHOLD: int = Field(
+        default=5,
+        ge=1,
+        le=100,
+        description="Consecutive countable upstream failures required to trip a CLOSED breaker to OPEN",
+    )
+    PROVIDER_CIRCUIT_RECOVERY_TIMEOUT_SECONDS: float = Field(
+        default=30.0,
+        gt=0.0,
+        le=3600.0,
+        description="Monotonic cooldown duration in seconds before an OPEN breaker allows a HALF_OPEN trial",
+    )
+    PROVIDER_CIRCUIT_HALF_OPEN_MAX_CALLS: int = Field(
+        default=1,
+        ge=1,
+        le=20,
+        description="Maximum concurrent trial calls permitted while a breaker is HALF_OPEN",
+    )
+
     @field_validator("OPEN_METEO_FORECAST_URL", "OPEN_METEO_ARCHIVE_URL", "SOILGRIDS_API_URL")
     @classmethod
     def validate_provider_url(cls, v: str) -> str:
@@ -204,6 +228,9 @@ class Settings(BaseSettings):
         "PROVIDER_CACHE_MAX_ENTRIES",
         "ERA5_CHUNK_DAYS",
         "ERA5_MAX_RANGE_DAYS",
+        "PROVIDER_CIRCUIT_FAILURE_THRESHOLD",
+        "PROVIDER_CIRCUIT_RECOVERY_TIMEOUT_SECONDS",
+        "PROVIDER_CIRCUIT_HALF_OPEN_MAX_CALLS",
         mode="before",
     )
     @classmethod
@@ -220,6 +247,7 @@ class Settings(BaseSettings):
         "WEATHER_FORECAST_CACHE_TTL_SECONDS",
         "ERA5_CACHE_TTL_SECONDS",
         "SOILGRIDS_CACHE_TTL_SECONDS",
+        "PROVIDER_CIRCUIT_RECOVERY_TIMEOUT_SECONDS",
     )
     @classmethod
     def require_finite_resilience_floats(cls, v: float, info) -> float:
