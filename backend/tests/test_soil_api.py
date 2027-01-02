@@ -407,7 +407,7 @@ def test_existing_weather_health_and_openapi_registration(client: TestClient) ->
             "latitude": 10.75,
             "longitude": 79.125,
             "start_date": "2024-01-01",
-            "end_date": fc_date,
+            "end_date": "2024-01-01",
         },
     )
     assert hist_resp.status_code == 200
