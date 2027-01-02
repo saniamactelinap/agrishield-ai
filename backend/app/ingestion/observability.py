@@ -11,10 +11,12 @@ import threading
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from app.core.request_context import get_logger, get_request_id
+from app.ingestion.circuit_breaker import CircuitBreakerSnapshot
 from app.ingestion.exceptions import (
     DataExtractionError,
     ProviderAccessVerificationError,
     ProviderAuthenticationError,
+    ProviderCircuitOpenError,
     ProviderConnectionError,
     ProviderRateLimitError,
     ProviderTimeoutError,
@@ -136,6 +138,8 @@ def classify_exception_category(exc: Optional[BaseException]) -> Optional[str]:
     """Return a sanitized error category without exposing URLs, credentials, or raw payloads."""
     if exc is None:
         return None
+    if isinstance(exc, ProviderCircuitOpenError):
+        return "PROVIDER_CIRCUIT_OPEN"
     if isinstance(exc, ProviderTimeoutError):
         return "PROVIDER_TIMEOUT"
     if isinstance(exc, ProviderRateLimitError):
@@ -263,6 +267,7 @@ class ProviderTelemetrySnapshot:
     last_error_category: Optional[str]
     warnings: List[str]
     cache_stats: Optional[CacheStats] = None
+    circuit_breaker: Optional[CircuitBreakerSnapshot] = None
 
 
 def evaluate_provider_health(
@@ -707,6 +712,7 @@ class ProviderMetricsRegistry:
         provider_key: str,
         *,
         cache_stats: Optional[CacheStats] = None,
+        circuit_breaker: Optional[CircuitBreakerSnapshot] = None,
     ) -> ProviderTelemetrySnapshot:
         """Build a bounded immutable telemetry & health snapshot for one provider."""
         now_ts = _ensure_utc(self._utc_now())
@@ -772,19 +778,26 @@ class ProviderMetricsRegistry:
                 last_error_category=state.last_error_category,
                 warnings=warnings,
                 cache_stats=cache_stats,
+                circuit_breaker=circuit_breaker,
             )
 
     def snapshot_all(
         self,
         *,
         cache_stats_by_provider: Optional[Dict[str, CacheStats]] = None,
+        circuit_breakers_by_provider: Optional[Dict[str, CircuitBreakerSnapshot]] = None,
     ) -> List[ProviderTelemetrySnapshot]:
         """Return telemetry & health snapshots for all known providers in stable order."""
         with self._lock:
             keys = list(self._states.keys())
         cache_map = cache_stats_by_provider or {}
+        cb_map = circuit_breakers_by_provider or {}
         return [
-            self.snapshot_provider(key, cache_stats=cache_map.get(key))
+            self.snapshot_provider(
+                key,
+                cache_stats=cache_map.get(key),
+                circuit_breaker=cb_map.get(key),
+            )
             for key in keys
         ]
 

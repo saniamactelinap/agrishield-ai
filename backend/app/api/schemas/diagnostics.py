@@ -5,6 +5,7 @@ from typing import List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.ingestion.circuit_breaker import CircuitState
 from app.ingestion.observability import ProviderHealthStatus, ProviderTelemetrySnapshot
 from app.schemas.common import DataSourceType
 
@@ -69,6 +70,43 @@ class Era5DiagnosticsSummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ProviderCircuitBreakerSummary(BaseModel):
+    """Typed diagnostics view of a provider's isolated circuit breaker."""
+
+    enabled: bool = Field(..., description="Whether circuit breaking is enabled for this provider")
+    state: CircuitState = Field(..., description="Current circuit state: CLOSED, OPEN, or HALF_OPEN")
+    consecutive_failures: int = Field(..., ge=0, description="Consecutive countable upstream failures")
+    failure_threshold: int = Field(..., ge=1, description="Failure threshold required to trip OPEN")
+    recovery_timeout_seconds: float = Field(
+        ...,
+        gt=0.0,
+        description="Monotonic cooldown duration in seconds before HALF_OPEN trial",
+    )
+    half_open_max_calls: int = Field(
+        ...,
+        ge=1,
+        description="Maximum concurrent trial calls permitted in HALF_OPEN",
+    )
+    total_opens: int = Field(..., ge=0, description="Total transitions into OPEN state")
+    total_half_open_transitions: int = Field(..., ge=0, description="Total transitions into HALF_OPEN state")
+    successful_recoveries_total: int = Field(..., ge=0, description="Total HALF_OPEN -> CLOSED recoveries")
+    rejected_while_open_total: int = Field(
+        ...,
+        ge=0,
+        description="Requests rejected immediately because breaker was OPEN or HALF_OPEN capacity full",
+    )
+    last_state_change_at: Optional[datetime] = Field(
+        default=None,
+        description="UTC timestamp of most recent circuit breaker state transition, if any",
+    )
+    recovery_eligible: bool = Field(
+        ...,
+        description="True when OPEN cooldown elapsed or breaker is HALF_OPEN and eligible for trial probe",
+    )
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class ProviderDiagnosticReport(BaseModel):
     """Sanitized operational health and telemetry summary for a single external data provider."""
 
@@ -112,6 +150,10 @@ class ProviderDiagnosticReport(BaseModel):
         default=None,
         description="ERA5 chunking and completeness summary when provider is ERA5",
     )
+    circuit_breaker: Optional[ProviderCircuitBreakerSummary] = Field(
+        default=None,
+        description="Per-provider circuit breaker state and recovery diagnostics",
+    )
     last_error_category: Optional[str] = Field(
         default=None,
         description="Sanitized error category of most recent failure (no credentials, URLs, or payloads)",
@@ -153,6 +195,24 @@ class ProviderDiagnosticReport(BaseModel):
             if snap.provider_key == "open_meteo_era5"
             else None
         )
+        breaker_summary = (
+            ProviderCircuitBreakerSummary(
+                enabled=snap.circuit_breaker.enabled,
+                state=snap.circuit_breaker.state,
+                consecutive_failures=snap.circuit_breaker.consecutive_failures,
+                failure_threshold=snap.circuit_breaker.failure_threshold,
+                recovery_timeout_seconds=snap.circuit_breaker.recovery_timeout_seconds,
+                half_open_max_calls=snap.circuit_breaker.half_open_max_calls,
+                total_opens=snap.circuit_breaker.total_opens,
+                total_half_open_transitions=snap.circuit_breaker.total_half_open_transitions,
+                successful_recoveries_total=snap.circuit_breaker.successful_recoveries_total,
+                rejected_while_open_total=snap.circuit_breaker.rejected_while_open_total,
+                last_state_change_at=snap.circuit_breaker.last_state_change_at,
+                recovery_eligible=snap.circuit_breaker.recovery_eligible,
+            )
+            if snap.circuit_breaker is not None
+            else None
+        )
 
         return cls(
             provider_key=snap.provider_key,
@@ -187,6 +247,7 @@ class ProviderDiagnosticReport(BaseModel):
                 last_ms=snap.latency_last_ms,
             ),
             era5_diagnostics=era5_summary,
+            circuit_breaker=breaker_summary,
             last_error_category=snap.last_error_category,
             warnings=list(snap.warnings),
         )

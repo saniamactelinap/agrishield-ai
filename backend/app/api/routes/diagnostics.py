@@ -9,7 +9,12 @@ from app.api.schemas.diagnostics import (
     ProviderDiagnosticReport,
     ProvidersDiagnosticsResponse,
 )
-from app.core.http_pool import get_shared_provider_metrics, get_shared_response_caches
+from app.core.http_pool import (
+    get_shared_circuit_breakers,
+    get_shared_provider_metrics,
+    get_shared_response_caches,
+)
+from app.ingestion.circuit_breaker import ProviderCircuitBreakerRegistry
 from app.ingestion.observability import ProviderHealthStatus, ProviderMetricsRegistry
 from app.ingestion.response_cache import CacheStats, ProviderCacheRegistry
 
@@ -46,13 +51,24 @@ async def get_provider_diagnostics(
     cache_registry: Annotated[
         Optional[ProviderCacheRegistry], Depends(get_shared_response_caches)
     ] = None,
+    circuit_breakers: Annotated[
+        Optional[ProviderCircuitBreakerRegistry], Depends(get_shared_circuit_breakers)
+    ] = None,
 ) -> ProvidersDiagnosticsResponse:
     """Return read-only provider telemetry without issuing external probe calls."""
     registry = metrics_registry or ProviderMetricsRegistry()
     cache_stats: Dict[str, CacheStats] = (
         await cache_registry.stats() if cache_registry is not None else {}
     )
-    snapshots = registry.snapshot_all(cache_stats_by_provider=cache_stats)
+    breaker_snaps = (
+        circuit_breakers.snapshots()
+        if circuit_breakers is not None
+        else ProviderCircuitBreakerRegistry().snapshots()
+    )
+    snapshots = registry.snapshot_all(
+        cache_stats_by_provider=cache_stats,
+        circuit_breakers_by_provider=breaker_snaps,
+    )
     reports = [ProviderDiagnosticReport.from_snapshot(snap) for snap in snapshots]
     generated_at = datetime.now(timezone.utc)
 
