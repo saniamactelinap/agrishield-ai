@@ -25,6 +25,7 @@ from app.ingestion.exceptions import (
     SchemaNormalizationError,
 )
 from app.ingestion.http_client import SharedHttpClient
+from app.ingestion.observability import ProviderMetricsRegistry, get_active_operation_trace
 from app.ingestion.providers.weather.open_meteo import OpenMeteoForecastProvider
 from app.ingestion.response_cache import BoundedResponseCache, CachedJsonResult, ProviderCacheRegistry
 from app.ingestion.retry import NowFn
@@ -205,6 +206,7 @@ class Era5HistoricalWeatherProvider(
         cache_ttl_seconds: Optional[float] = None,
         now_fn: Optional[NowFn] = None,
         max_concurrent_chunks: int = ERA5_DEFAULT_MAX_CONCURRENT_CHUNKS,
+        metrics_registry: Optional[ProviderMetricsRegistry] = None,
     ) -> None:
         if (
             isinstance(max_concurrent_chunks, bool)
@@ -216,6 +218,7 @@ class Era5HistoricalWeatherProvider(
         self._transport = transport
         self._settings = app_settings or settings
         self._max_concurrent_chunks = max_concurrent_chunks
+        self._metrics = metrics_registry
         self._cache = (
             response_cache
             if response_cache is not None
@@ -241,12 +244,21 @@ class Era5HistoricalWeatherProvider(
             response_cache=self._cache,
             cache_ttl_seconds=ttl_seconds,
             cache_namespace=ProviderCacheRegistry.ERA5_SCOPE,
+            metrics_registry=self._metrics,
         )
 
     @property
     def response_cache(self) -> BoundedResponseCache:
         """Return the bounded response cache bound to this provider."""
         return self._cache
+
+    @property
+    def telemetry_key(self) -> str:
+        return ProviderCacheRegistry.ERA5_SCOPE
+
+    @property
+    def metrics_registry(self) -> Optional[ProviderMetricsRegistry]:
+        return self._metrics
 
     @staticmethod
     def _extract_api_error_reason(payload: Dict[str, Any]) -> Optional[str]:
@@ -399,6 +411,7 @@ class Era5HistoricalWeatherProvider(
 
     async def fetch_raw(self, params: Era5Parameters) -> Dict[str, Any]:
         """Fetch raw historical reanalysis JSON from Open-Meteo Archive API (chunked when > ERA5_CHUNK_DAYS)."""
+        trace = get_active_operation_trace()
         chunks = self._plan_chunks(params)
         if len(chunks) == 1:
             c_start, c_end = chunks[0]
@@ -407,14 +420,33 @@ class Era5HistoricalWeatherProvider(
                 start_date=c_start,
                 end_date=c_end,
             )
-            return await self._get_json(query_params)
+            if trace is not None and trace.provider_key == self.telemetry_key:
+                trace.chunk_count += 1
+            try:
+                payload = await self._get_json(query_params)
+            except Exception:
+                if trace is not None and trace.provider_key == self.telemetry_key:
+                    trace.chunks_failed += 1
+                raise
+            if trace is not None and trace.provider_key == self.telemetry_key:
+                trace.chunks_succeeded += 1
+            return payload
 
         semaphore = asyncio.Semaphore(self._max_concurrent_chunks)
 
         async def _fetch_chunk(c_start: date, c_end: date) -> Dict[str, Any]:
             async with semaphore:
                 q = self._build_query_params(params, start_date=c_start, end_date=c_end)
-                res = await self._get_json_with_metadata(q)
+                if trace is not None and trace.provider_key == self.telemetry_key:
+                    trace.chunk_count += 1
+                try:
+                    res = await self._get_json_with_metadata(q)
+                except Exception:
+                    if trace is not None and trace.provider_key == self.telemetry_key:
+                        trace.chunks_failed += 1
+                    raise
+                if trace is not None and trace.provider_key == self.telemetry_key:
+                    trace.chunks_succeeded += 1
                 return {
                     "start_date": c_start.isoformat(),
                     "end_date": c_end.isoformat(),

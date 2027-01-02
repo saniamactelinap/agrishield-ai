@@ -23,6 +23,7 @@ from app.ingestion.exceptions import (
     SchemaNormalizationError,
 )
 from app.ingestion.http_client import SharedHttpClient
+from app.ingestion.observability import ProviderMetricsRegistry
 from app.ingestion.response_cache import BoundedResponseCache, ProviderCacheRegistry
 from app.ingestion.retry import NowFn
 from app.schemas.common import DataSourceMetadata, DataSourceType, GeoCoordinate
@@ -112,10 +113,12 @@ class OpenMeteoForecastProvider(
         response_cache: Optional[BoundedResponseCache] = None,
         cache_ttl_seconds: Optional[float] = None,
         now_fn: Optional[NowFn] = None,
+        metrics_registry: Optional[ProviderMetricsRegistry] = None,
     ) -> None:
         self._client = client
         self._transport = transport
         self._settings = app_settings or settings
+        self._metrics = metrics_registry
         self._cache = (
             response_cache
             if response_cache is not None
@@ -141,12 +144,21 @@ class OpenMeteoForecastProvider(
             response_cache=self._cache,
             cache_ttl_seconds=ttl_seconds,
             cache_namespace=ProviderCacheRegistry.FORECAST_SCOPE,
+            metrics_registry=self._metrics,
         )
 
     @property
     def response_cache(self) -> BoundedResponseCache:
         """Return the bounded response cache bound to this provider."""
         return self._cache
+
+    @property
+    def telemetry_key(self) -> str:
+        return ProviderCacheRegistry.FORECAST_SCOPE
+
+    @property
+    def metrics_registry(self) -> Optional[ProviderMetricsRegistry]:
+        return self._metrics
 
     @staticmethod
     def _extract_api_error_reason(payload: Dict[str, Any]) -> Optional[str]:
